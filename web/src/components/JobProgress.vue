@@ -8,19 +8,24 @@ defineEmits<{ cancel: [] }>();
 <template>
   <div class="job-progress" :data-job-id="job.id" :data-job-status="job.status">
     <div class="job-progress-heading">
-      <div class="inline-items">
-        <JobStatus :status="job.status" /><strong>{{
-          kindNames[job.kind]
-        }}</strong
-        ><span>{{ job.message }}</span>
+      <div class="job-progress-title">
+        <JobStatus :status="job.status" />
+        <strong>{{ kindNames[job.kind] }}</strong>
       </div>
       <el-button
         v-if="cancellable && !terminal(job)"
+        class="job-progress-cancel"
         size="small"
         @click="$emit('cancel')"
         >取消任务</el-button
       >
     </div>
+    <p
+      v-if="job.message && job.message !== job.error?.message"
+      class="job-progress-message"
+    >
+      {{ job.message }}
+    </p>
     <div
       v-if="!terminal(job)"
       class="task-indeterminate"
@@ -30,7 +35,7 @@ defineEmits<{ cancel: [] }>();
     </div>
     <el-alert
       v-if="job.error"
-      class="mt-3"
+      class="job-progress-error"
       :title="job.error.message"
       :description="`错误代码：${job.error.code}`"
       :closable="false"
@@ -38,9 +43,11 @@ defineEmits<{ cancel: [] }>();
       show-icon
     />
     <div class="job-progress-footer">
-      <span>{{ dateText(job.created_at) }}</span
-      ><span class="mono">{{ job.id }}</span
-      ><router-link :to="{ path: '/tasks', query: { job: job.id } }"
+      <div class="job-progress-meta">
+        <span class="job-progress-time">{{ dateText(job.created_at) }}</span>
+        <code class="mono job-progress-id">{{ job.id }}</code>
+      </div>
+      <router-link :to="{ path: '/tasks', query: { job: job.id } }"
         >任务详情 →</router-link
       >
     </div>

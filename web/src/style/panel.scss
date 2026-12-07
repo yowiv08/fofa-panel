@@ -77,6 +77,7 @@
   margin-top: 5px;
 }
 .job-progress {
+  min-width: 0;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
   background: var(--el-fill-color-light);
@@ -84,23 +85,89 @@
 }
 .job-progress-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
   font-size: 13px;
+  line-height: 1.6;
+}
+.job-progress-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.job-progress-title strong {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.job-progress-title .el-tag,
+.job-progress-cancel {
+  flex-shrink: 0;
+}
+.job-progress-message {
+  margin: 12px 0 0;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.job-progress .job-progress-error {
+  --el-alert-padding: 10px 12px;
+  --el-alert-border-radius-base: 6px;
+  --el-alert-title-font-size: 13px;
+  --el-alert-title-with-description-font-size: 13px;
+  --el-alert-description-font-size: 12px;
+  --el-alert-icon-large-size: 18px;
+
+  align-items: flex-start;
+  margin-top: 12px;
+}
+.job-progress-error .el-alert__icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.job-progress-error .el-alert__content {
+  min-width: 0;
+}
+.job-progress-error .el-alert__title,
+.job-progress-error .el-alert__description {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 .job-progress-footer {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
-  gap: 14px;
-  font-size: 11px;
+  gap: 8px 14px;
+  font-size: 12px;
+  line-height: 1.6;
   color: var(--el-text-color-secondary);
   margin-top: 12px;
 }
+.job-progress-meta {
+  display: flex;
+  align-items: center;
+  flex: 1 1 260px;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
+}
+.job-progress-time {
+  white-space: nowrap;
+}
+.job-progress-id {
+  max-width: 100%;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
 .job-progress-footer a {
   color: var(--el-color-primary);
+  flex-shrink: 0;
   margin-left: auto;
+  white-space: nowrap;
 }
 .task-indeterminate {
   height: 3px;
