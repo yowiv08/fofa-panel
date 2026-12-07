@@ -264,12 +264,10 @@ corepack pnpm dev
 运行检查：
 
 ```sh
-go test ./...
 go vet ./...
 
 cd web
 corepack pnpm typecheck
-corepack pnpm test
 ```
 
 主要源码位于 `internal/`（后端）和 `web/src/`（前端）。

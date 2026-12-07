@@ -28,3 +28,13 @@
 **/*.db
 **/*.db-*
 **/backend.lock
+
+**/*_test.go
+**/*.test.*
+**/*.spec.*
+internal/protocol_fixture.json
+internal/testdata
+web/tests
+web/scripts/*test*.mjs
+web/playwright.config.*
+web/vitest.config.*

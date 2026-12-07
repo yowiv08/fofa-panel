@@ -20,3 +20,15 @@ backend.lock
 /web/dist/
 /web/test-results/
 /web/playwright-report/
+
+# Keep test files local.
+*_test.go
+*.test.*
+*.spec.*
+/live-test.mjs
+/internal/protocol_fixture.json
+/internal/testdata/
+/web/tests/
+/web/scripts/*test*.mjs
+/web/playwright.config.*
+/web/vitest.config.*
