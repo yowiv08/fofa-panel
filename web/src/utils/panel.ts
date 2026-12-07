@@ -52,11 +52,67 @@ export function notifyError(error: unknown) {
     error instanceof Error ? error.message : "操作失败，请稍后重试"
   );
 }
+
+function copyWithSelection(value: string): boolean {
+  if (typeof document.execCommand !== "function") return false;
+
+  const activeElement =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const selection = document.getSelection();
+  const ranges: Range[] = [];
+  if (selection) {
+    for (let i = 0; i < selection.rangeCount; i++) {
+      ranges.push(selection.getRangeAt(i).cloneRange());
+    }
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.readOnly = true;
+  textarea.tabIndex = -1;
+  textarea.style.cssText =
+    "position:fixed;top:0;left:0;opacity:0;pointer-events:none;";
+  // Keep focus inside an open dialog when its focus trap is active.
+  const target =
+    activeElement?.closest('dialog, [role="dialog"], [role="alertdialog"]') ??
+    document.body;
+  target.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, value.length);
+    return document.execCommand("copy");
+  } finally {
+    textarea.remove();
+    activeElement?.focus({ preventScroll: true });
+    if (selection) {
+      selection.removeAllRanges();
+      ranges.forEach(range => selection.addRange(range));
+    }
+  }
+}
+
 export async function copyText(value: string) {
   try {
-    await navigator.clipboard.writeText(value);
-    ElMessage.success("已复制");
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      ElMessage.success("已复制");
+      return;
+    }
   } catch {
-    ElMessage.warning("浏览器未允许复制，请选中文本手动复制");
+    // The API can exist while clipboard permission is denied.
   }
+
+  // Run synchronously on HTTP so copying retains the click's user activation.
+  try {
+    if (copyWithSelection(value)) {
+      ElMessage.success("已复制");
+      return;
+    }
+  } catch {
+    // Some browsers also block selection-based copying.
+  }
+  ElMessage.warning("浏览器未允许复制，请选中文本手动复制");
 }
