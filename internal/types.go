@@ -5,6 +5,7 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -14,8 +15,9 @@ import (
 
 const (
 	DefaultTaskConcurrency = 5
-	QueryThreshold         = 50
-	MaxPageSize            = 10000
+	DefaultQuerySize       = 50
+	DefaultQueryThreshold  = 50
+	DefaultMaxPageSize     = 3000
 	MaxFileBytes           = 32 << 20
 	appID                  = "9e9fb94330d97833acfbc041ee1a76793f1bc691"
 	aesPassphrase          = "fofa-v5-secure-2025"
@@ -39,6 +41,8 @@ func NewError(status int, code, message string) *Error {
 
 type Config struct {
 	MaxConcurrentTasks int              `json:"max_concurrent_tasks"`
+	QueryThreshold     int              `json:"query_threshold"`
+	MaxPageSize        int              `json:"max_page_size"`
 	CaptchaProvider    string           `json:"captcha_provider"`
 	CaptchaAPI         CaptchaAPIConfig `json:"captcha_api"`
 	YesCaptchaKey      string           `json:"yescaptcha_key"`
@@ -48,6 +52,15 @@ type Config struct {
 }
 
 func (c *Config) Validate() error {
+	if c.QueryThreshold == 0 {
+		c.QueryThreshold = DefaultQueryThreshold
+	}
+	if c.MaxPageSize == 0 {
+		c.MaxPageSize = DefaultMaxPageSize
+	}
+	if c.QueryThreshold < 1 || c.MaxPageSize < 1 {
+		return NewError(400, "invalid_settings", "直接查询阈值和每页条数上限须为正整数")
+	}
 	if c.MaxConcurrentTasks < 0 || int64(c.MaxConcurrentTasks) > maxTokenLimit {
 		return NewError(400, "invalid_settings", "并发任务上限须为非负整数，0 表示不限制")
 	}
@@ -127,7 +140,7 @@ type SearchRequest struct {
 
 var fieldPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$`)
 
-func (r *SearchRequest) Validate() error {
+func (r *SearchRequest) Validate(maxPageSize int) error {
 	r.Query = strings.TrimSpace(r.Query)
 	if r.Query == "" || len(r.Query) > 8192 {
 		return NewError(400, "invalid_query", "query 必填，且不得超过 8192 字节")
@@ -136,10 +149,13 @@ func (r *SearchRequest) Validate() error {
 		r.Page = 1
 	}
 	if r.Size == 0 {
-		r.Size = 50
+		r.Size = min(DefaultQuerySize, maxPageSize)
 	}
-	if r.Page < 1 || r.Page > 1000000 || r.Size < 1 || r.Size > MaxPageSize {
-		return NewError(400, "invalid_pagination", "page 须在 1–1000000 之间，size 须在 1–10000 之间")
+	if r.Page < 1 || r.Page > 1000000 || r.Size < 1 || r.Size > maxPageSize {
+		return NewError(400, "invalid_pagination", fmt.Sprintf("page 须在 1–1000000 之间，size 须在 1–%d 之间", maxPageSize))
+	}
+	if int64(r.Page) > math.MaxInt64/int64(r.Size) {
+		return NewError(400, "invalid_pagination", "page × size 超出可表示的整数范围")
 	}
 	if len(r.Fields) == 0 {
 		r.Fields = slices.Clone(DefaultFields)
@@ -168,8 +184,8 @@ func (r SearchRequest) Filter() string {
 	return "last_year"
 }
 
-func (r SearchRequest) Mode() string {
-	if r.Size > QueryThreshold {
+func (r SearchRequest) Mode(queryThreshold int) string {
+	if r.Size > queryThreshold {
 		return "download"
 	}
 	return "direct"

@@ -100,10 +100,10 @@ func assetField(asset map[string]any, field string) any {
 	return value
 }
 
-// Search routes exclusively by the requested page size. The caller supplies
+// Search compares the requested page size with the configured threshold. The caller supplies
 // account-scoped persisted download records and holds an account operation lock.
 func (c *Client) Search(ctx context.Context, r SearchRequest, records []DownloadRecord, hooks Hooks) (result *SearchResult, err error) {
-	if err = r.Validate(); err != nil {
+	if err = r.Validate(c.cfg.MaxPageSize); err != nil {
 		return nil, err
 	}
 	hooks.progress("quota", "正在读取账号额度")
@@ -116,7 +116,7 @@ func (c *Client) Search(ctx context.Context, r SearchRequest, records []Download
 			return nil, err
 		}
 	}
-	result = &SearchResult{AccountID: r.AccountID, Query: r.Query, Fields: r.Fields, Page: r.Page, Size: r.Size, Full: r.Full, Mode: r.Mode(), Results: [][]any{}, CreatedAt: time.Now().UTC(), Quota: &q}
+	result = &SearchResult{AccountID: r.AccountID, Query: r.Query, Fields: r.Fields, Page: r.Page, Size: r.Size, Full: r.Full, Mode: r.Mode(c.cfg.QueryThreshold), Results: [][]any{}, CreatedAt: time.Now().UTC(), Quota: &q}
 	charged := false
 	defer func() {
 		if !charged || ctx.Err() != nil {
@@ -134,7 +134,7 @@ func (c *Client) Search(ctx context.Context, r SearchRequest, records []Download
 			}
 		}
 	}()
-	if r.Size <= QueryThreshold {
+	if result.Mode == "direct" {
 		if err = q.RequireQueries(); err != nil {
 			return nil, err
 		}

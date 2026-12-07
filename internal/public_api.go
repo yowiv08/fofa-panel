@@ -44,8 +44,8 @@ func writePublicError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, map[string]any{"error": true, "errmsg": e.Message})
 }
 
-func parsePublicSearch(values url.Values) (SearchRequest, error) {
-	request := SearchRequest{Page: 1, Size: 100, Fields: []string{"host", "ip", "port"}}
+func parsePublicSearch(values url.Values, maxPageSize int) (SearchRequest, error) {
+	request := SearchRequest{Page: 1, Fields: []string{"host", "ip", "port"}}
 	encoded := values.Get("qbase64")
 	if len(encoded) > 12000 || strings.ContainsAny(encoded, "\r\n \t") {
 		return request, NewError(400, "invalid_query", "qbase64 必须是经过 URL 编码的 UTF-8 Base64 查询")
@@ -82,7 +82,7 @@ func parsePublicSearch(values url.Values) (SearchRequest, error) {
 	if values.Has("r_type") && values.Get("r_type") != "json" {
 		return request, NewError(400, "invalid_format", "r_type 仅支持 json")
 	}
-	err = request.Validate()
+	err = request.Validate(maxPageSize)
 	return request, err
 }
 
@@ -131,7 +131,7 @@ func (s *Server) servePublic(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, info)
 		return
 	}
-	request, err := parsePublicSearch(values)
+	request, err := parsePublicSearch(values, s.store.maxPageSize())
 	if err != nil {
 		writePublicError(w, err)
 		return

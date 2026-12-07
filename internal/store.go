@@ -135,6 +135,10 @@ func initializeStore(db *sql.DB) error {
 	if _, err = tx.Exec(batchLoginSchema + `
 CREATE TABLE IF NOT EXISTS task_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), max_concurrent_tasks INTEGER NOT NULL CHECK(max_concurrent_tasks>=0)
+);
+CREATE TABLE IF NOT EXISTS query_settings (
+ id INTEGER PRIMARY KEY CHECK(id=1), query_threshold INTEGER NOT NULL CHECK(query_threshold>0),
+ max_page_size INTEGER NOT NULL CHECK(max_page_size>0)
 );`); err != nil {
 		return err
 	}
@@ -227,12 +231,16 @@ func OpenStore(dir string) (*Store, error) {
 }
 
 func (s *Store) load() error {
-	s.state = State{Version: schemaVersion, Settings: Config{MaxConcurrentTasks: DefaultTaskConcurrency, YesCaptchaEndpoint: "international", DownloadOrigins: []string{}}, SettingsRevision: NewID(), Accounts: map[string]Account{}, Jobs: map[string]Job{}}
+	s.state = State{Version: schemaVersion, Settings: Config{MaxConcurrentTasks: DefaultTaskConcurrency, QueryThreshold: DefaultQueryThreshold, MaxPageSize: DefaultMaxPageSize, YesCaptchaEndpoint: "international", DownloadOrigins: []string{}}, SettingsRevision: NewID(), Accounts: map[string]Account{}, Jobs: map[string]Job{}}
 	s.state.Settings.CaptchaProvider = "yescaptcha"
 	s.state.Settings.CaptchaAPI = CaptchaAPIConfig{Method: "POST", Headers: map[string]string{}, TimeoutSeconds: 60}
 	limitErr := s.db.QueryRow("SELECT max_concurrent_tasks FROM task_settings WHERE id=1").Scan(&s.state.Settings.MaxConcurrentTasks)
 	if limitErr != nil && !errors.Is(limitErr, sql.ErrNoRows) {
 		return limitErr
+	}
+	queryErr := s.db.QueryRow("SELECT query_threshold,max_page_size FROM query_settings WHERE id=1").Scan(&s.state.Settings.QueryThreshold, &s.state.Settings.MaxPageSize)
+	if queryErr != nil && !errors.Is(queryErr, sql.ErrNoRows) {
+		return queryErr
 	}
 	var origins string
 	err := s.db.QueryRow("SELECT yescaptcha_key,yescaptcha_endpoint,proxy_url,download_origins,revision FROM settings WHERE id=1").Scan(&s.state.Settings.YesCaptchaKey, &s.state.Settings.YesCaptchaEndpoint, &s.state.Settings.ProxyURL, &origins, &s.state.SettingsRevision)
@@ -343,6 +351,9 @@ func (s *Store) persist(next State, after func(*sql.Tx) error) error {
 	if _, err = tx.Exec(`INSERT INTO task_settings(id,max_concurrent_tasks) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET max_concurrent_tasks=excluded.max_concurrent_tasks`, next.Settings.MaxConcurrentTasks); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(`INSERT INTO query_settings(id,query_threshold,max_page_size) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET query_threshold=excluded.query_threshold,max_page_size=excluded.max_page_size`, next.Settings.QueryThreshold, next.Settings.MaxPageSize); err != nil {
+		return err
+	}
 	for id := range s.state.Accounts {
 		if _, ok := next.Accounts[id]; !ok {
 			if _, err = tx.Exec("DELETE FROM accounts WHERE id=?", id); err != nil {
@@ -418,6 +429,12 @@ func (s *Store) taskLimit() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.state.Settings.MaxConcurrentTasks
+}
+
+func (s *Store) maxPageSize() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.Settings.MaxPageSize
 }
 
 func (s *Store) Update(fn func(*State) error) error {

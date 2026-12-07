@@ -17,7 +17,7 @@ import {
   type SettingsPatch
 } from "@/api/panel";
 import { getSession } from "@/utils/session";
-import { notifyError, numberText } from "@/utils/panel";
+import { notifyError } from "@/utils/panel";
 import PanelPage from "@/components/PanelPage.vue";
 
 defineOptions({ name: "Settings" });
@@ -28,8 +28,11 @@ const saving = ref(false);
 const loadError = ref("");
 const saveError = ref("");
 const formRef = ref<FormInstance>();
+const queryFormRef = ref<FormInstance>();
 const form = reactive({
   max_concurrent_tasks: 5,
+  query_threshold: 50,
+  max_page_size: 3000,
   captcha_provider: "yescaptcha" as "yescaptcha" | "custom",
   captcha_url: "",
   captcha_method: "POST" as "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -74,6 +77,8 @@ function editableSettings(): SettingsPatch {
   }
   return {
     max_concurrent_tasks: form.max_concurrent_tasks ?? 5,
+    query_threshold: form.query_threshold,
+    max_page_size: form.max_page_size,
     captcha_provider: form.captcha_provider,
     captcha_api: {
       url: form.captcha_url.trim(),
@@ -100,6 +105,8 @@ const dirty = computed(() => {
   return (
     next.max_concurrent_tasks !==
       (savedSettings.value.max_concurrent_tasks ?? 5) ||
+    next.query_threshold !== (savedSettings.value.query_threshold ?? 50) ||
+    next.max_page_size !== (savedSettings.value.max_page_size ?? 3000) ||
     next.captcha_provider !==
       (savedSettings.value.captcha_provider || "yescaptcha") ||
     JSON.stringify(next.captcha_api) !==
@@ -130,6 +137,28 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "操作失败，请稍后重试";
 
 const rules: FormRules = {
+  query_threshold: [
+    {
+      validator: (_rule, value: number | undefined, callback) =>
+        callback(
+          !Number.isSafeInteger(value) || value < 1
+            ? new Error("请输入正整数")
+            : undefined
+        ),
+      trigger: "blur"
+    }
+  ],
+  max_page_size: [
+    {
+      validator: (_rule, value: number | undefined, callback) =>
+        callback(
+          !Number.isSafeInteger(value) || value < 1
+            ? new Error("请输入正整数")
+            : undefined
+        ),
+      trigger: "blur"
+    }
+  ],
   max_concurrent_tasks: [
     {
       validator: (_rule, value: number | undefined, callback) =>
@@ -299,6 +328,8 @@ const credentialsRules: FormRules = {
 
 function fillForm(settings: Settings) {
   form.max_concurrent_tasks = settings.max_concurrent_tasks ?? 5;
+  form.query_threshold = settings.query_threshold ?? 50;
+  form.max_page_size = settings.max_page_size ?? 3000;
   form.captcha_provider = settings.captcha_provider || "yescaptcha";
   form.captcha_url = settings.captcha_api?.url || "";
   form.captcha_method = settings.captcha_api?.method || "POST";
@@ -322,6 +353,7 @@ async function resetForm() {
   saveError.value = "";
   await nextTick();
   formRef.value?.clearValidate();
+  queryFormRef.value?.clearValidate();
 }
 
 let loadRequest: Promise<void> | undefined;
@@ -356,6 +388,7 @@ async function saveSettings() {
   if (
     !savedSettings.value ||
     !formRef.value ||
+    !queryFormRef.value ||
     loading.value ||
     saving.value ||
     credentialsSaving.value ||
@@ -365,8 +398,12 @@ async function saveSettings() {
   saving.value = true;
   saveError.value = "";
   try {
-    if (!(await formRef.value.validate().catch(() => false))) return;
-    // Keep read-only API fields out of PATCH, including configured/limit values.
+    const valid = await Promise.all([
+      formRef.value.validate().catch(() => false),
+      queryFormRef.value.validate().catch(() => false)
+    ]);
+    if (valid.some(value => !value)) return;
+    // Keep read-only status fields out of PATCH.
     const settings = await api.patchSettings(editableSettings());
     savedSettings.value = settings;
     fillForm(settings);
@@ -455,7 +492,7 @@ onBeforeUnmount(() => {
 <template>
   <PanelPage
     title="面板设置"
-    description="配置任务并发、验证码服务、FOFA 请求代理与下载域名，管理管理员账号。"
+    description="配置查询规则、任务并发、验证码服务、FOFA 请求代理与下载域名，管理管理员账号。"
   >
     <template #actions>
       <el-tag
@@ -706,7 +743,7 @@ onBeforeUnmount(() => {
             </p>
           </el-form-item>
           <p class="field-hint settings-effect">
-            修改验证码或连接配置会取消相关任务；仅调整并发上限时，已开始的任务继续执行。
+            修改验证码或连接配置会取消相关任务；调整并发上限或查询规则时，已提交的任务继续执行。
           </p>
           <div class="settings-save-bar">
             <el-button
@@ -832,23 +869,61 @@ onBeforeUnmount(() => {
           aria-label="后端查询规则"
         >
           <h2>后端查询规则</h2>
-          <el-descriptions :column="1">
-            <el-descriptions-item label="直接查询阈值"
-              >{{
-                numberText(savedSettings.query_threshold)
-              }}
-              条</el-descriptions-item
+          <el-form
+            ref="queryFormRef"
+            :model="form"
+            :rules="rules"
+            label-position="top"
+            :disabled="loading || saving"
+            @submit.prevent="saveSettings"
+          >
+            <el-form-item
+              label="直接查询阈值（条）"
+              prop="query_threshold"
+              for="settings-query-threshold"
             >
-            <el-descriptions-item label="每页条数上限"
-              >{{
-                numberText(savedSettings.max_page_size)
-              }}
-              条</el-descriptions-item
+              <el-input-number
+                id="settings-query-threshold"
+                v-model="form.query_threshold"
+                :min="1"
+                :precision="0"
+                controls-position="right"
+                data-testid="settings-query-threshold"
+              />
+              <p class="field-hint">默认 50，超过阈值时使用下载。</p>
+            </el-form-item>
+            <el-form-item
+              label="每页条数上限（条）"
+              prop="max_page_size"
+              for="settings-max-page-size"
             >
-          </el-descriptions>
-          <p class="field-hint">
-            数值由后端提供；超过直接查询阈值时，通过创建或复用下载任务获取结果。
-          </p>
+              <el-input-number
+                id="settings-max-page-size"
+                v-model="form.max_page_size"
+                :min="1"
+                :precision="0"
+                controls-position="right"
+                data-testid="settings-max-page-size"
+              />
+              <p class="field-hint">默认 3000，可自行调大。</p>
+            </el-form-item>
+            <div class="settings-save-bar">
+              <el-button
+                type="primary"
+                native-type="submit"
+                :loading="saving"
+                :disabled="!dirty || loading || credentialsSaving"
+                data-testid="settings-query-save"
+                >保存设置</el-button
+              >
+              <el-button
+                :disabled="!dirty || saving || loading"
+                data-testid="settings-query-reset"
+                @click="resetForm"
+                >撤销修改</el-button
+              >
+            </div>
+          </el-form>
         </section>
       </aside>
     </div>
@@ -871,7 +946,7 @@ onBeforeUnmount(() => {
   margin-bottom: 0;
 }
 
-.settings-form-card :deep(.el-form-item__content) {
+.settings-layout :deep(.el-form-item__content) {
   display: block;
 }
 

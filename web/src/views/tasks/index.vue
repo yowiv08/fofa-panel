@@ -272,9 +272,7 @@ function readRequest(value: unknown, accountId: string): SearchRequest | null {
         source.page < 1 ||
         source.page > 1000000)) ||
     (source.size !== undefined &&
-      (!Number.isInteger(source.size) ||
-        source.size < 1 ||
-        source.size > 10000)) ||
+      (!Number.isSafeInteger(source.size) || source.size < 1)) ||
     (source.full !== undefined && typeof source.full !== "boolean")
   ) {
     return null;

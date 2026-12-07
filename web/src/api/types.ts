@@ -109,6 +109,8 @@ export interface CaptchaAPIConfig {
 }
 export interface SettingsPatch {
   max_concurrent_tasks?: number;
+  query_threshold?: number;
+  max_page_size?: number;
   captcha_provider?: "yescaptcha" | "custom";
   captcha_api?: CaptchaAPIConfig;
   yescaptcha_key?: string;
@@ -119,8 +121,6 @@ export interface SettingsPatch {
 export interface Settings extends SettingsPatch {
   captcha_configured?: boolean;
   yescaptcha_configured?: boolean;
-  query_threshold?: 50;
-  max_page_size?: 10000;
 }
 
 export interface SearchRequest {

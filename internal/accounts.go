@@ -321,7 +321,7 @@ func publicSettings(cfg Config) map[string]any {
 	if origins == nil {
 		origins = []string{}
 	}
-	return map[string]any{"max_concurrent_tasks": cfg.MaxConcurrentTasks, "captcha_provider": cfg.CaptchaProvider, "captcha_api": cfg.CaptchaAPI, "captcha_configured": cfg.captchaConfigured(), "yescaptcha_key": cfg.YesCaptchaKey, "yescaptcha_configured": cfg.YesCaptchaKey != "", "yescaptcha_endpoint": cfg.YesCaptchaEndpoint, "proxy_url": cfg.ProxyURL, "download_origins": origins, "query_threshold": QueryThreshold, "max_page_size": MaxPageSize}
+	return map[string]any{"max_concurrent_tasks": cfg.MaxConcurrentTasks, "captcha_provider": cfg.CaptchaProvider, "captcha_api": cfg.CaptchaAPI, "captcha_configured": cfg.captchaConfigured(), "yescaptcha_key": cfg.YesCaptchaKey, "yescaptcha_configured": cfg.YesCaptchaKey != "", "yescaptcha_endpoint": cfg.YesCaptchaEndpoint, "proxy_url": cfg.ProxyURL, "download_origins": origins, "query_threshold": cfg.QueryThreshold, "max_page_size": cfg.MaxPageSize}
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -331,6 +331,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		MaxConcurrentTasks *int              `json:"max_concurrent_tasks"`
+		QueryThreshold     *int              `json:"query_threshold"`
+		MaxPageSize        *int              `json:"max_page_size"`
 		CaptchaProvider    *string           `json:"captcha_provider"`
 		CaptchaAPI         *CaptchaAPIConfig `json:"captcha_api"`
 		YesCaptchaKey      *string           `json:"yescaptcha_key"`
@@ -371,6 +373,18 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		connectionChanged = before != Fingerprint(cfg)
 		if body.MaxConcurrentTasks != nil {
 			cfg.MaxConcurrentTasks = *body.MaxConcurrentTasks
+		}
+		if body.QueryThreshold != nil {
+			if *body.QueryThreshold < 1 {
+				return NewError(400, "invalid_settings", "直接查询阈值须为正整数")
+			}
+			cfg.QueryThreshold = *body.QueryThreshold
+		}
+		if body.MaxPageSize != nil {
+			if *body.MaxPageSize < 1 {
+				return NewError(400, "invalid_settings", "每页条数上限须为正整数")
+			}
+			cfg.MaxPageSize = *body.MaxPageSize
 		}
 		if err := cfg.Validate(); err != nil {
 			return err

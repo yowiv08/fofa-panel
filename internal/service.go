@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-func matchingDownload(a Account, request SearchRequest) bool {
-	if request.Size <= QueryThreshold {
+func matchingDownload(a Account, request SearchRequest, queryThreshold int) bool {
+	if request.Mode(queryThreshold) == "direct" {
 		return false
 	}
 	signature := Fingerprint([]any{request.Query, request.Fields, request.Full})
@@ -27,7 +27,7 @@ func (s *Server) searchCandidates(state State, request SearchRequest, attempted 
 		if !a.Enabled || attempted[a.ID] || (request.AccountID != "" && request.AccountID != a.ID) {
 			continue
 		}
-		if matchingDownload(a, request) {
+		if matchingDownload(a, request, state.Settings.QueryThreshold) {
 			reserved = true
 		}
 		if a.Session.AccessToken != "" {
@@ -47,7 +47,7 @@ func (s *Server) searchCandidates(state State, request SearchRequest, attempted 
 	preferred, rest := []string{}, []string{}
 	for offset := range accounts {
 		a := accounts[(start+offset)%len(accounts)]
-		if matchingDownload(a, request) {
+		if matchingDownload(a, request, state.Settings.QueryThreshold) {
 			preferred = append(preferred, a.ID)
 		} else {
 			rest = append(rest, a.ID)
@@ -67,36 +67,50 @@ func (s *Server) submitSearch(request SearchRequest, idempotency string) (Job, b
 }
 
 func (s *Server) submitTokenSearch(request SearchRequest, idempotency, reservationID string) (Job, bool, error) {
-	if err := request.Validate(); err != nil {
+	state := s.store.Snapshot()
+	if err := request.Validate(state.Settings.MaxPageSize); err != nil {
 		return Job{}, false, err
 	}
 	if len(idempotency) > 128 || strings.ContainsAny(idempotency, "\r\n") {
 		return Job{}, false, NewError(400, "invalid_idempotency_key", "Idempotency-Key 最多 128 字节")
 	}
-	state := s.store.Snapshot()
 	var revision string
 	if request.AccountID != "" {
-		a, current, err := s.taskAccount(request.AccountID, true)
-		if err != nil {
-			return Job{}, false, err
+		a, ok := state.Accounts[request.AccountID]
+		if !ok {
+			return Job{}, false, NewError(404, "account_not_found", "账号不存在")
 		}
-		state, revision = current, a.Revision
+		if !a.Enabled {
+			return Job{}, false, NewError(409, "account_disabled", "账号已停用")
+		}
+		if a.Session.AccessToken == "" {
+			return Job{}, false, NewError(401, "not_logged_in", "请先登录该 FOFA 账号")
+		}
+		revision = a.Revision
 	}
 	candidates := s.searchCandidates(state, request, nil)
 	if len(candidates) == 0 {
 		for _, a := range state.Accounts {
-			if a.Enabled && matchingDownload(a, request) {
+			if a.Enabled && matchingDownload(a, request, state.Settings.QueryThreshold) {
 				return Job{}, false, NewError(401, "not_logged_in", "已有下载的账号登录态已失效，请重新登录该账号后恢复下载")
 			}
 		}
 		return Job{}, false, NewError(409, "pool_empty", "账号池没有启用且已登录的 FOFA 账号")
 	}
-	hash := Fingerprint([]any{"search", request, revision, state.SettingsRevision})
+	hash := Fingerprint([]any{"search", request, revision, state.SettingsRevision, request.Mode(state.Settings.QueryThreshold)})
 	return s.jobs.startWithTokenRequest("search", candidates, hash, idempotency, s.searchWork(request, state), reservationID)
 }
 
 func (s *Server) searchWork(request SearchRequest, initial State) jobWork {
 	return func(ctx context.Context, progress func(string, string)) (*SearchResult, map[string]any, error) {
+		// A submitted job keeps its query rules across queuing and account failover.
+		// Connections, sessions and account availability still use the current state.
+		snapshot := func() State {
+			state := s.store.Snapshot()
+			state.Settings.QueryThreshold = initial.Settings.QueryThreshold
+			state.Settings.MaxPageSize = initial.Settings.MaxPageSize
+			return state
+		}
 		jobID, _ := ctx.Value(jobContextKey{}).(string)
 		job, err := s.job(jobID)
 		if err != nil {
@@ -108,7 +122,7 @@ func (s *Server) searchWork(request SearchRequest, initial State) jobWork {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			state := s.store.Snapshot()
+			state := snapshot()
 			if state.SettingsRevision != initial.SettingsRevision {
 				return nil, nil, NewError(409, "configuration_changed", "连接配置已变化，请重新提交任务")
 			}
@@ -126,7 +140,7 @@ func (s *Server) searchWork(request SearchRequest, initial State) jobWork {
 			if submitted || request.AccountID != "" || !safePoolFailover(err) {
 				return nil, nil, err
 			}
-			candidates := s.searchCandidates(s.store.Snapshot(), request, attempted)
+			candidates := s.searchCandidates(snapshot(), request, attempted)
 			if len(candidates) == 0 {
 				return nil, nil, err
 			}
@@ -149,7 +163,7 @@ func safePoolFailover(err error) bool {
 }
 
 func (s *Server) searchAttempt(ctx context.Context, request SearchRequest, a Account, state State, progress func(string, string)) (*SearchResult, bool, error) {
-	submitted := matchingDownload(a, request)
+	submitted := matchingDownload(a, request, state.Settings.QueryThreshold)
 	if err := s.checkTask(a, state); err != nil {
 		return nil, submitted, err
 	}

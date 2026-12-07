@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, watch } from "vue";
+import { computed, h, onActivated, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElButton, type Column } from "element-plus";
 import { usePanelFullscreen } from "@/utils/fullscreen";
@@ -36,6 +36,7 @@ const router = useRouter();
 const tasks = useTaskStore();
 const accounts = ref<Account[]>([]);
 const pool = ref<PoolSummary | null>(null);
+const queryRules = ref<{ threshold: number; maxPageSize: number } | null>(null);
 const starting = ref(false);
 const loadingResult = ref(false);
 const exporting = ref("");
@@ -71,7 +72,13 @@ const selectedAccount = computed(() =>
 );
 const currentJob = computed(() => tasks.jobs[jobId.value]);
 const running = computed(() => currentJob.value && !terminal(currentJob.value));
-const mode = computed(() => (form.size > 50 ? "download" : "direct"));
+const mode = computed(() =>
+  queryRules.value
+    ? form.size > queryRules.value.threshold
+      ? "download"
+      : "direct"
+    : null
+);
 const fieldOptions = computed(() =>
   Array.from(
     new Set([
@@ -99,6 +106,7 @@ const fieldForbidden = (field: string) =>
   );
 const canStart = computed(
   () =>
+    !!queryRules.value &&
     !starting.value &&
     (form.account_id
       ? selectedAccount.value?.enabled &&
@@ -143,18 +151,28 @@ function requestFromForm(): SearchRequest {
     full: form.full
   };
 }
-async function loadAccounts() {
-  try {
-    const [listed, summary] = await Promise.all([api.accounts(), api.pool()]);
-    accounts.value = listed.accounts;
-    pool.value = summary;
-    if (!accounts.value.some(account => account.id === form.account_id))
-      form.account_id = "";
-  } catch (error) {
-    notifyError(error);
-  }
+let contextRequest: Promise<void> | undefined;
+function loadAccounts() {
+  if (contextRequest) return contextRequest;
+  contextRequest = Promise.all([api.accounts(), api.pool(), api.settings()])
+    .then(([listed, summary, settings]) => {
+      accounts.value = listed.accounts;
+      pool.value = summary;
+      queryRules.value = {
+        threshold: settings.query_threshold ?? 50,
+        maxPageSize: settings.max_page_size ?? 3000
+      };
+      if (!accounts.value.some(account => account.id === form.account_id))
+        form.account_id = "";
+    })
+    .catch(notifyError)
+    .finally(() => {
+      contextRequest = undefined;
+    });
+  return contextRequest;
 }
 watch(() => tasks.completedVersion, loadAccounts);
+onActivated(loadAccounts);
 
 async function fetchResult(id: string) {
   const generation = ++resultGeneration;
@@ -234,6 +252,20 @@ onMounted(async () => {
 
 async function submit(request = requestFromForm(), resume = false) {
   if (starting.value) return;
+  if (!queryRules.value) {
+    notifyWarning("请先刷新查询设置");
+    return;
+  }
+  if (
+    !Number.isSafeInteger(request.size) ||
+    request.size < 1 ||
+    request.size > queryRules.value.maxPageSize
+  ) {
+    notifyWarning(
+      `每页条数须在 1–${numberText(queryRules.value.maxPageSize)} 之间`
+    );
+    return;
+  }
   if (!request.query.trim()) {
     notifyWarning("请输入 FOFA 查询语句");
     return;
@@ -395,7 +427,7 @@ const tableColumns = computed<Column[]>(() => {
     description="使用账号的 FOFA Web 登录态检索资产，查询结果自动保存。"
   >
     <template #actions
-      ><el-button @click="loadAccounts">刷新账号列表</el-button
+      ><el-button @click="loadAccounts">刷新账号与设置</el-button
       ><el-button @click="router.push('/tasks')">任务管理</el-button></template
     >
     <div class="panel-card search-form-card">
@@ -405,11 +437,14 @@ const tableColumns = computed<Column[]>(() => {
           <h2>创建资产查询</h2>
         </div>
         <el-tag
+          v-if="queryRules"
           :type="mode === 'direct' ? 'primary' : 'warning'"
           effect="plain"
           data-testid="search-mode"
           >{{
-            mode === "direct" ? "直接查询 · ≤ 50 条" : "官网下载 · > 50 条"
+            mode === "direct"
+              ? `直接查询 · ≤ ${numberText(queryRules.threshold)} 条`
+              : `官网下载 · > ${numberText(queryRules.threshold)} 条`
           }}</el-tag
         >
       </div>
@@ -500,7 +535,8 @@ const tableColumns = computed<Column[]>(() => {
             ><el-input-number
               v-model="form.size"
               :min="1"
-              :max="10000"
+              :max="queryRules?.maxPageSize"
+              :precision="0"
               :step="1"
               controls-position="right"
               data-testid="search-size"

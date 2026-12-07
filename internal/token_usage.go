@@ -15,7 +15,7 @@ type tokenReservation struct {
 // reserves its maximum returned rows before any FOFA work can start.
 func (s *Store) beginTokenRequest(key string, rows int64) (tokenReservation, error) {
 	var reservation tokenReservation
-	if rows < 0 || rows > MaxPageSize {
+	if rows < 0 || rows > int64(s.maxPageSize()) {
 		return reservation, NewError(400, "invalid_pagination", "查询条数无效")
 	}
 	err := s.authTransaction(func(tx *sql.Tx) error {
