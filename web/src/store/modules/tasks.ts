@@ -12,6 +12,7 @@ import {
 } from "@/api/panel";
 import { sessionScope, getSession } from "@/utils/session";
 import { terminal } from "@/utils/panel";
+import { createRequestKey } from "@/utils/requestKey";
 
 type SavedSubmission = { request: SearchRequest; key: string };
 type SavedBatch = { request: BatchLoginInput; key: string };
@@ -216,7 +217,7 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
     )
       return Promise.reject(new Error("请先恢复上一次批量登录提交"));
     if (!pendingBatch.value) {
-      pendingBatch.value = { request, key: crypto.randomUUID() };
+      pendingBatch.value = { request, key: createRequestKey() };
       persist();
     }
     const submission = pendingBatch.value;
@@ -263,7 +264,7 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
     // resume this exact submission even after refreshing the browser. Separate
     // accounts/queries must not overwrite each other's unresolved submission.
     if (!submissions.value[fingerprint]) {
-      submissions.value[fingerprint] = { request, key: crypto.randomUUID() };
+      submissions.value[fingerprint] = { request, key: createRequestKey() };
       persist();
     }
     const submission = submissions.value[fingerprint];

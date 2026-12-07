@@ -20,18 +20,19 @@
 
 ```sh
 docker build -t fofa-panel:latest .
+mkdir -p data
 docker run -d \
   --name fofa-panel \
   --restart unless-stopped \
   -p 8789:8789 \
-  -v fofa-panel-data:/data \
+  -v "$(pwd)/data:/data" \
   fofa-panel:latest
 ```
 
 打开 <http://localhost:8789>，按页面提示创建管理员账号。
 
 - 默认端口为 `8789`。使用其他宿主机端口时，例如 `8080`，将映射改为 `-p 8080:8789`。
-- 数据保存在命名卷 `fofa-panel-data` 中，容器内数据库路径为 `/data/fofa.db`。
+- 数据保存在当前目录的 `data/fofa.db`，对应容器内的 `/data/fofa.db`。
 
 可通过 Buildx 指定目标架构，例如构建 Linux arm64 镜像：
 
