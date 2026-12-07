@@ -138,10 +138,10 @@ declare global {
   }
 
   /**
-   * `responsive-storage` 本地响应式 `storage` 的类型声明
+   * 界面偏好的响应式存储
    */
   interface ResponsiveStorage {
-    locale: {
+    locale?: {
       locale?: string;
     };
     layout: {

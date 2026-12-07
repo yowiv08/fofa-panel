@@ -46,11 +46,23 @@ export function dateText(value?: string | null) {
 }
 export const numberText = (value?: number | null) =>
   value == null ? "未刷新" : value.toLocaleString("zh-CN");
+function overlayTarget(): HTMLElement {
+  const target =
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    document.mozFullScreenElement ||
+    document.msFullscreenElement;
+  return target instanceof HTMLElement ? target : document.body;
+}
 export function notifyError(error: unknown) {
   if (error === "cancel" || error === "close") return;
-  ElMessage.error(
-    error instanceof Error ? error.message : "操作失败，请稍后重试"
-  );
+  ElMessage.error({
+    message: error instanceof Error ? error.message : "操作失败，请稍后重试",
+    appendTo: overlayTarget()
+  });
+}
+export function notifyWarning(message: string) {
+  ElMessage.warning({ message, appendTo: overlayTarget() });
 }
 
 function copyWithSelection(value: string): boolean {
@@ -77,7 +89,7 @@ function copyWithSelection(value: string): boolean {
   // Keep focus inside an open dialog when its focus trap is active.
   const target =
     activeElement?.closest('dialog, [role="dialog"], [role="alertdialog"]') ??
-    document.body;
+    overlayTarget();
   target.appendChild(textarea);
   try {
     textarea.focus({ preventScroll: true });
@@ -98,7 +110,7 @@ export async function copyText(value: string) {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(value);
-      ElMessage.success("已复制");
+      ElMessage.success({ message: "已复制", appendTo: overlayTarget() });
       return;
     }
   } catch {
@@ -108,11 +120,11 @@ export async function copyText(value: string) {
   // Run synchronously on HTTP so copying retains the click's user activation.
   try {
     if (copyWithSelection(value)) {
-      ElMessage.success("已复制");
+      ElMessage.success({ message: "已复制", appendTo: overlayTarget() });
       return;
     }
   } catch {
     // Some browsers also block selection-based copying.
   }
-  ElMessage.warning("浏览器未允许复制，请选中文本手动复制");
+  notifyWarning("浏览器未允许复制，请选中文本手动复制");
 }

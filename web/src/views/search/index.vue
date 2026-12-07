@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { useFullscreen } from "@vueuse/core";
-import { ElButton, ElMessage, type Column } from "element-plus";
+import { ElButton, type Column } from "element-plus";
+import { usePanelFullscreen } from "@/utils/fullscreen";
 import {
   api,
   downloadExport,
@@ -13,10 +13,12 @@ import {
 } from "@/api/panel";
 import { useTaskStore } from "@/store/modules/tasks";
 import { sessionScope } from "@/utils/session";
+import { storageLocal } from "@/utils/storage";
 import {
   cellText,
   dateText,
   notifyError,
+  notifyWarning,
   numberText,
   terminal
 } from "@/utils/panel";
@@ -43,7 +45,7 @@ const result = ref<SearchResult | null>(null);
 const resultJobId = ref("");
 const visibleFields = ref<string[]>([]);
 const resultPane = ref<HTMLElement>();
-const { isFullscreen, toggle } = useFullscreen(resultPane);
+const { isFullscreen, toggle } = usePanelFullscreen(resultPane);
 const rowHeight = ref(44);
 const detailIndex = ref<number | null>(null);
 let resultGeneration = 0;
@@ -56,12 +58,7 @@ const defaults = {
   size: 50,
   full: false
 };
-let saved: Record<string, any> = {};
-try {
-  saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
-} catch {
-  /* use defaults */
-}
+const saved = storageLocal().getItem<Record<string, any>>(storageKey) ?? {};
 const form = reactive({
   ...defaults,
   ...saved.form,
@@ -114,14 +111,7 @@ const canStart = computed(
 );
 
 function persist() {
-  try {
-    localStorage.setItem(
-      storageKey,
-      JSON.stringify({ form, job: jobId.value })
-    );
-  } catch {
-    /* backend still persists results */
-  }
+  storageLocal().setItem(storageKey, { form, job: jobId.value });
 }
 watch(form, persist, { deep: true });
 watch(jobId, persist);
@@ -245,27 +235,27 @@ onMounted(async () => {
 async function submit(request = requestFromForm(), resume = false) {
   if (starting.value) return;
   if (!request.query.trim()) {
-    ElMessage.warning("请输入 FOFA 查询语句");
+    notifyWarning("请输入 FOFA 查询语句");
     return;
   }
   const account = accounts.value.find(item => item.id === request.account_id);
   if (request.account_id && (!account?.enabled || !account.logged_in)) {
-    ElMessage.warning("请选择已启用且已登录的账号");
+    notifyWarning("请选择已启用且已登录的账号");
     return;
   }
   if (
     !request.account_id &&
     !accounts.value.some(item => item.enabled && item.logged_in)
   ) {
-    ElMessage.warning("账号池中没有已启用且已登录的账号");
+    notifyWarning("账号池中没有已启用且已登录的账号");
     return;
   }
   if (!resume && account && tasks.busy(account.id)) {
-    ElMessage.warning("该账号已有任务正在执行，请等待或在任务管理中取消");
+    notifyWarning("该账号已有任务正在执行，请等待或在任务管理中取消");
     return;
   }
   if (!request.fields?.length) {
-    ElMessage.warning("请至少选择一个字段");
+    notifyWarning("请至少选择一个字段");
     return;
   }
   if (
@@ -273,7 +263,7 @@ async function submit(request = requestFromForm(), resume = false) {
     (request.fields.some(field => ["cert", "banner"].includes(field)) &&
       request.size > 2000)
   ) {
-    ElMessage.warning("body 最多 500 条，cert/banner 最多 2000 条");
+    notifyWarning("body 最多 500 条，cert/banner 最多 2000 条");
     return;
   }
   starting.value = true;
@@ -629,7 +619,11 @@ const tableColumns = computed<Column[]>(() => {
           >
         </div>
         <div v-if="result" class="inline-items">
-          <el-popover placement="bottom" :width="230" trigger="click"
+          <el-popover
+            placement="bottom"
+            :width="230"
+            trigger="click"
+            :append-to="isFullscreen ? resultPane : 'body'"
             ><template #reference
               ><el-button :icon="ColumnsIcon" aria-label="结果列设置"
                 >列设置</el-button
@@ -646,6 +640,7 @@ const tableColumns = computed<Column[]>(() => {
             ></el-popover
           ><el-select
             v-model="rowHeight"
+            :append-to="isFullscreen ? resultPane : 'body'"
             style="width: 90px"
             aria-label="表格密度"
             ><el-option label="紧凑" :value="36" /><el-option
@@ -751,6 +746,8 @@ const tableColumns = computed<Column[]>(() => {
     </div>
     <el-drawer
       :model-value="detailIndex !== null"
+      append-to-body
+      :append-to="isFullscreen ? resultPane : 'body'"
       :title="`资产详情 · 第 ${detailIndex === null || !result ? '' : (result.page - 1) * result.size + detailIndex + 1} 条`"
       size="620px"
       @close="detailIndex = null"

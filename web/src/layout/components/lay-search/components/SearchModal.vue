@@ -10,7 +10,8 @@ import type { optionsItem, dragItem } from "../types";
 import { ref, computed, shallowRef, watch } from "vue";
 import { useDebounceFn, onKeyStroke } from "@vueuse/core";
 import { usePermissionStoreHook } from "@/store/modules/permission";
-import { cloneDeep, isAllEmpty, storageLocal } from "@pureadmin/utils";
+import { cloneDeep, isAllEmpty } from "@pureadmin/utils";
+import { storageLocal } from "@/utils/storage";
 import SearchIcon from "~icons/ri/search-line";
 
 interface Props {

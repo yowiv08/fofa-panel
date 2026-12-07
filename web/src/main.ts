@@ -61,6 +61,7 @@ app.use(VueTippy);
 
 getPlatformConfig(app).then(async config => {
   setupStore(app);
+  injectResponsiveStorage(app, config);
   discardLegacyConnection();
   const tasks = useTaskStore();
   window.addEventListener("fofa:disconnected", () => {
@@ -78,7 +79,6 @@ getPlatformConfig(app).then(async config => {
   });
   app.use(router);
   await router.isReady();
-  injectResponsiveStorage(app, config);
   app.use(MotionPlugin).use(useElementPlus).use(Table);
   // .use(PureDescriptions)
   // .use(useEcharts);

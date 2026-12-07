@@ -2,6 +2,7 @@ export { store } from "@/store";
 export { routerArrays } from "@/layout/types";
 export { router, resetRouter, constantMenus } from "@/router";
 export { getConfig, responsiveStorageNameSpace } from "@/config";
+export { storageLocal } from "@/utils/storage";
 export {
   ascending,
   filterTree,
@@ -15,7 +16,6 @@ export {
   debounce,
   isBoolean,
   getKeyList,
-  storageLocal,
   deviceDetection
 } from "@pureadmin/utils";
 export type {

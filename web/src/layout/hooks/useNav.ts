@@ -3,7 +3,7 @@ import { getConfig } from "@/config";
 import { emitter } from "@/utils/mitt";
 import { notifyError } from "@/utils/panel";
 import { getTopMenu } from "@/router/utils";
-import { useFullscreen } from "@vueuse/core";
+import { usePanelFullscreen } from "@/utils/fullscreen";
 import type { routeMetaType } from "../types";
 import { useRouter, useRoute } from "vue-router";
 import { router, remainingPaths } from "@/router";
@@ -22,7 +22,7 @@ export function useNav() {
   const route = useRoute();
   const pureApp = useAppStoreHook();
   const routers = useRouter().options.routes;
-  const { isFullscreen, toggle } = useFullscreen();
+  const { isFullscreen, toggle } = usePanelFullscreen();
   const { wholeMenus } = storeToRefs(usePermissionStoreHook());
   /** 平台`layout`中所有`el-tooltip`的`effect`配置，默认`light` */
   const tooltipEffect = getConfig()?.TooltipEffect ?? "light";

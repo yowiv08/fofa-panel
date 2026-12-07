@@ -12,13 +12,8 @@ import { useRoute, useRouter } from "vue-router";
 import { responsiveStorageNameSpace } from "@/config";
 import { useSettingStoreHook } from "@/store/modules/settings";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
-import {
-  isEqual,
-  isBoolean,
-  storageLocal,
-  toggleClass,
-  hasClass
-} from "@pureadmin/utils";
+import { isEqual, isBoolean, toggleClass, hasClass } from "@pureadmin/utils";
+import { storageLocal } from "@/utils/storage";
 
 import Fullscreen from "~icons/ri/fullscreen-fill";
 import CloseAllTags from "~icons/ri/subtract-line";
@@ -50,12 +45,11 @@ export function useTags() {
     )?.showModel || "smart"
   );
   /** 是否隐藏标签页，默认显示 */
-  const showTags =
-    ref(
-      storageLocal().getItem<StorageConfigs>(
-        `${responsiveStorageNameSpace()}configure`
-      ).hideTabs
-    ) ?? ref("false");
+  const showTags = ref(
+    storageLocal().getItem<StorageConfigs>(
+      `${responsiveStorageNameSpace()}configure`
+    )?.hideTabs ?? false
+  );
   const multiTags: any = computed(() => {
     return useMultiTagsStoreHook().multiTags;
   });

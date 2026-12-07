@@ -1,4 +1,4 @@
-import { type RouteRecordRaw, type RouteComponent } from "vue-router";
+import type { RouteRecordRaw, RouteComponent } from "vue-router";
 import { router } from "./index";
 import { isProxy, toRaw } from "vue";
 import { useTimeoutFn } from "@vueuse/core";
@@ -7,12 +7,12 @@ import {
   cloneDeep,
   isAllEmpty,
   intersection,
-  storageLocal,
   isIncludeAllChildren
 } from "@pureadmin/utils";
+import { storageLocal } from "@/utils/storage";
 import { buildHierarchyTree } from "@/utils/tree";
 import { userKey, type DataInfo } from "@/utils/auth";
-import { type menuType } from "@/layout/types";
+import type { menuType } from "@/layout/types";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
 import { usePermissionStoreHook } from "@/store/modules/permission";
 function handRank(routeInfo: any) {
