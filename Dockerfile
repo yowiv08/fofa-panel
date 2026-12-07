@@ -41,10 +41,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM alpine:3.22
 
 RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -S app \
-    && adduser -S -G app app \
-    && mkdir -p /data \
-    && chown app:app /data
+    && mkdir -p /data
 
 WORKDIR /app
 
@@ -56,6 +53,6 @@ ENV FOFA_PANEL_DATA=/data
 EXPOSE 8789
 VOLUME ["/data"]
 
-USER app
+USER root
 
 ENTRYPOINT ["/app/fofa-panel"]
