@@ -147,7 +147,7 @@ const batchCounts = computed(() => ({
   skipped: tasks.loginBatch?.skipped.length || 0
 }));
 const batchProgress = computed(() => {
-  const count = batchJobs.value.length;
+  const count = tasks.loginBatch?.job_ids.length || 0;
   return count
     ? Math.round((100 * batchJobs.value.filter(terminal).length) / count)
     : 100;
@@ -929,7 +929,7 @@ function downloadHref(link?: string) {
     />
 
     <section
-      v-if="tasks.loginBatch"
+      v-if="tasks.loginBatch && activeBatchJobs.length"
       class="panel-card"
       aria-label="批量登录进度"
       data-testid="batch-login-progress"

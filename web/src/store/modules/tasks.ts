@@ -107,6 +107,20 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
         "浏览器存储空间不足，查询参数暂时无法保存；后台任务仍会继续";
     }
   }
+  function reconcileLoginBatch(missingIDs: string[] = []) {
+    const batch = loginBatch.value;
+    if (!batch) return;
+    const missing = new Set(missingIDs);
+    const ids = batch.job_ids.filter(id => !missing.has(id));
+    // Unloaded jobs may still be running, especially during a paginated restore.
+    const finished = ids.every(
+      id => jobs.value[id] && terminal(jobs.value[id])
+    );
+    if (finished) loginBatch.value = null;
+    else if (ids.length !== batch.job_ids.length) batch.job_ids = ids;
+    else return;
+    persist();
+  }
   function remember(job: Job, delay = 1000) {
     const previous = jobs.value[job.id];
     // List responses can arrive after a poll that already reached a final state.
@@ -118,6 +132,7 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
         clearTimeout(pollTimer);
         pollTimer = undefined;
       }
+      reconcileLoginBatch();
     } else schedule(delay);
     return job;
   }
@@ -147,10 +162,10 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
               });
               if (runEpoch !== epoch || pollTimer !== timer) return;
               const found = new Set(result.jobs.map(job => job.id));
-              group
-                .filter(id => !found.has(id))
-                .forEach(id => delete jobs.value[id]);
+              const missing = group.filter(id => !found.has(id));
+              missing.forEach(id => delete jobs.value[id]);
               result.jobs.forEach(job => remember(job));
+              reconcileLoginBatch(missing);
             }
           }
           pollingError.value = "";
@@ -164,6 +179,7 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
             ids.length === 1
           ) {
             delete jobs.value[ids[0]];
+            reconcileLoginBatch(ids);
           }
         } finally {
           if (runEpoch === epoch && (pollTimer === timer || !pollTimer)) {
@@ -237,6 +253,7 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
         pendingBatch.value = null;
         persist();
         accepted.jobs.forEach(job => remember(job, accepted.poll_after_ms));
+        reconcileLoginBatch();
         return accepted;
       } catch (error) {
         if (
@@ -316,6 +333,7 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
   function forget(id: string) {
     delete jobs.value[id];
     delete requests.value[id];
+    reconcileLoginBatch([id]);
     persist();
   }
   function reset() {
@@ -368,15 +386,24 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
       ]);
       if (runEpoch !== epoch) return;
       pages.flat().forEach(job => remember(job));
-      const ids = loginBatch.value?.job_ids || [];
+      const batch = loginBatch.value;
+      const ids = batch?.job_ids || [];
       for (let offset = 0; offset < ids.length; offset += 200) {
+        const group = ids.slice(offset, offset + 200);
         const result = await api.jobs({
-          ids: ids.slice(offset, offset + 200).join(","),
+          ids: group.join(","),
           limit: 200
         });
         if (runEpoch !== epoch) return;
         result.jobs.forEach(job => remember(job));
+        if (loginBatch.value === batch) {
+          const found = new Set(result.jobs.map(job => job.id));
+          const missing = group.filter(id => !found.has(id));
+          missing.forEach(id => delete jobs.value[id]);
+          reconcileLoginBatch(missing);
+        }
       }
+      if (loginBatch.value === batch) reconcileLoginBatch();
       restoredScope = sessionScope();
     })();
     try {
