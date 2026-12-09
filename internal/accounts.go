@@ -12,7 +12,7 @@ import (
 )
 
 func publicAccount(a Account) map[string]any {
-	return map[string]any{"id": a.ID, "name": a.Name, "email": a.Email, "password": a.Password, "enabled": a.Enabled, "password_configured": a.Password != "", "logged_in": a.Session.AccessToken != "" && a.Session.RefreshToken != "", "access_token": a.Session.AccessToken, "refresh_token": a.Session.RefreshToken, "login_at": a.Session.LoginAt, "user_info": a.Session.UserInfo, "quota": a.Quota, "last_error": a.LastError, "created_at": a.CreatedAt, "updated_at": a.UpdatedAt}
+	return map[string]any{"id": a.ID, "name": a.Name, "email": a.Email, "password": a.Password, "enabled": a.Enabled, "quota_disabled": a.QuotaDisabled, "password_configured": a.Password != "", "logged_in": a.Session.AccessToken != "" && a.Session.RefreshToken != "", "access_token": a.Session.AccessToken, "refresh_token": a.Session.RefreshToken, "login_at": a.Session.LoginAt, "user_info": a.Session.UserInfo, "quota": a.Quota, "last_error": a.LastError, "created_at": a.CreatedAt, "updated_at": a.UpdatedAt}
 }
 
 func normalizeEmail(email string) (string, error) {
@@ -160,9 +160,10 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 				a.Name = a.Email
 			}
 		}
-		changed = credentialsChanged || (body.Enabled != nil && *body.Enabled != a.Enabled)
+		changed = credentialsChanged || (body.Enabled != nil && (*body.Enabled != a.Enabled || a.QuotaDisabled))
 		if body.Enabled != nil {
 			a.Enabled = *body.Enabled
+			a.QuotaDisabled = false
 		}
 		if credentialsChanged {
 			a.Session = Session{}
@@ -173,6 +174,7 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 		if changed {
 			a.Revision = NewID()
 		}
+		a.applyQuotaThreshold(state.Settings.QueryThreshold)
 		a.UpdatedAt = time.Now().UTC()
 		state.Accounts[id] = a
 		saved = a
@@ -216,6 +218,7 @@ func (s *Server) clearSession(w http.ResponseWriter, r *http.Request) {
 		a.Session = Session{}
 		a.Quota = nil
 		a.LastError = ""
+		a.applyQuotaThreshold(state.Settings.QueryThreshold)
 		a.Revision = NewID()
 		a.UpdatedAt = time.Now().UTC()
 		state.Accounts[id] = a
@@ -414,7 +417,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) checkTask(a Account, state State) error {
 	current := s.store.Snapshot()
 	latest, ok := current.Accounts[a.ID]
-	if !ok || latest.Revision != a.Revision || current.SettingsRevision != state.SettingsRevision || !latest.Enabled {
+	if !ok || latest.Revision != a.Revision || current.SettingsRevision != state.SettingsRevision || !latest.sessionAllowed() {
 		return NewError(409, "configuration_changed", "账号或连接配置已变化，请重新提交任务")
 	}
 	return nil

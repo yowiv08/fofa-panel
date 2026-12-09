@@ -130,7 +130,7 @@ func (s *Server) submitLoginBatch(input batchLoginInput, idempotency string) (*l
 		}
 		reason := ""
 		switch {
-		case !a.Enabled:
+		case !a.sessionAllowed():
 			reason = "账号已停用"
 		case input.OnlyMissing && a.Session.AccessToken != "" && a.Session.RefreshToken != "":
 			reason = "账号已登录"
@@ -167,7 +167,7 @@ func (s *Server) submitLoginBatch(input batchLoginInput, idempotency string) (*l
 		}
 		for _, job := range created {
 			a, ok := next.Accounts[job.AccountID]
-			if !ok || a.Revision != state.Accounts[job.AccountID].Revision || !a.Enabled {
+			if !ok || a.Revision != state.Accounts[job.AccountID].Revision || !a.sessionAllowed() {
 				return NewError(409, "configuration_changed", "所选账号已变化，请刷新后重新提交")
 			}
 			next.Jobs[job.ID] = job

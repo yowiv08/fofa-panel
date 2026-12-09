@@ -271,14 +271,13 @@ async function submit(request = requestFromForm(), resume = false) {
     return;
   }
   const account = accounts.value.find(item => item.id === request.account_id);
-  if (request.account_id && (!account?.enabled || !account.logged_in)) {
+  const availableForRequest = (item: Account) =>
+    item.logged_in && (item.enabled || (resume && item.quota_disabled));
+  if (request.account_id && (!account || !availableForRequest(account))) {
     notifyWarning("请选择已启用且已登录的账号");
     return;
   }
-  if (
-    !request.account_id &&
-    !accounts.value.some(item => item.enabled && item.logged_in)
-  ) {
+  if (!request.account_id && !accounts.value.some(availableForRequest)) {
     notifyWarning("账号池中没有已启用且已登录的账号");
     return;
   }

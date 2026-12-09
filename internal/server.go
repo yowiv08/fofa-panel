@@ -184,7 +184,7 @@ func (s *Server) taskAccount(id string, requireSession bool) (Account, State, er
 	if err != nil {
 		return a, state, err
 	}
-	if !a.Enabled {
+	if !a.sessionAllowed() {
 		return a, state, NewError(409, "account_disabled", "账号已停用")
 	}
 	if requireSession && a.Session.AccessToken == "" {

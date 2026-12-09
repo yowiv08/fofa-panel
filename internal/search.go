@@ -135,6 +135,9 @@ func (c *Client) Search(ctx context.Context, r SearchRequest, records []Download
 		}
 	}()
 	if result.Mode == "direct" {
+		if err = q.RequireThreshold(c.cfg.QueryThreshold); err != nil {
+			return nil, err
+		}
 		if err = q.RequireQueries(); err != nil {
 			return nil, err
 		}
@@ -164,6 +167,9 @@ func (c *Client) Search(ctx context.Context, r SearchRequest, records []Download
 		}
 	}
 	if record == nil {
+		if err = q.RequireThreshold(c.cfg.QueryThreshold); err != nil {
+			return nil, err
+		}
 		if err = q.RequireQueries(); err != nil {
 			return nil, err
 		}

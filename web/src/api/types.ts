@@ -79,6 +79,7 @@ export interface Account {
   email: string;
   password: string;
   enabled: boolean;
+  quota_disabled?: boolean;
   password_configured?: boolean;
   logged_in: boolean;
   access_token: string;

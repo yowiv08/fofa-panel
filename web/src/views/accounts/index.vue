@@ -71,6 +71,8 @@ const batchPage = ref(1);
 
 const hasSession = (account: Account) =>
   Boolean(account.access_token && account.refresh_token);
+const sessionAllowed = (account: Account) =>
+  account.enabled || account.quota_disabled;
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "操作失败，请稍后重试";
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
@@ -169,7 +171,9 @@ const batchBlocked = computed(
 );
 
 function canBatchLogin(account: Account) {
-  return account.enabled && !!account.password && !accountBusy(account.id);
+  return (
+    sessionAllowed(account) && !!account.password && !accountBusy(account.id)
+  );
 }
 function selectPage(value: boolean) {
   pageCandidates.value.forEach(account =>
@@ -454,7 +458,7 @@ async function mutateAccount(
   account: Account,
   operation: string,
   action: () => Promise<Account | void>,
-  success: string
+  success: string | ((saved: Account | void) => string)
 ) {
   if (accountBusy(account.id)) return;
   pending[account.id] = operation;
@@ -466,7 +470,7 @@ async function mutateAccount(
       accounts.value = accounts.value.filter(item => item.id !== account.id);
       if (detail.value?.id === account.id) drawerOpen.value = false;
     }
-    ElMessage.success(success);
+    ElMessage.success(typeof success === "function" ? success(saved) : success);
     await refreshPage(true);
   } catch (error) {
     if (error !== "cancel" && error !== "close") {
@@ -483,7 +487,12 @@ function setEnabled(account: Account, enabled: boolean) {
     account,
     "enabled",
     () => api.patchAccount(account.id, { enabled }),
-    enabled ? "账号已启用" : "账号已停用"
+    saved =>
+      enabled
+        ? saved && saved.enabled
+          ? "账号已启用"
+          : "额度不足，账号保持停用"
+        : "账号已停用"
   );
 }
 
@@ -648,7 +657,7 @@ const loginSubmitting = ref(false);
 const loginError = ref("");
 
 function showLogin(account: Account) {
-  if (accountBusy(account.id) || !account.enabled) return;
+  if (accountBusy(account.id) || !sessionAllowed(account)) return;
   loginAccount.value = account;
   loginToken.value = "";
   loginError.value = "";
@@ -660,7 +669,7 @@ async function startAccountJob(
   account: Account,
   token?: string
 ) {
-  if (accountBusy(account.id) || !account.enabled) return false;
+  if (accountBusy(account.id) || !sessionAllowed(account)) return false;
   pending[account.id] = kind;
   actionError.value = "";
   try {
@@ -683,7 +692,7 @@ async function submitLogin() {
   const account = accounts.value.find(
     item => item.id === loginAccount.value.id
   );
-  if (!account || !account.enabled || accountBusy(account.id)) {
+  if (!account || !sessionAllowed(account) || accountBusy(account.id)) {
     loginError.value = "账号不可用或正在执行操作，请刷新列表后重试。";
     return;
   }
@@ -1177,6 +1186,9 @@ function downloadHref(link?: string) {
             >
             <template #quota="{ row }">
               <strong>{{ numberText(row.quota?.available) }}</strong>
+              <div v-if="row.quota_disabled" class="cell-secondary">
+                额度不足，已停用
+              </div>
               <div class="cell-secondary">
                 {{
                   row.quota ? dateText(row.quota.checked_at) : "登录后可刷新"
@@ -1204,7 +1216,7 @@ function downloadHref(link?: string) {
                   type="primary"
                   :data-testid="`account-login-${row.id}`"
                   :disabled="
-                    accountBusy(row.id) || !row.enabled || !row.password
+                    accountBusy(row.id) || !sessionAllowed(row) || !row.password
                   "
                   @click="showLogin(row)"
                   >登录</el-button
@@ -1214,7 +1226,9 @@ function downloadHref(link?: string) {
                   type="primary"
                   :data-testid="`account-quota-${row.id}`"
                   :disabled="
-                    accountBusy(row.id) || !row.enabled || !hasSession(row)
+                    accountBusy(row.id) ||
+                    !sessionAllowed(row) ||
+                    !hasSession(row)
                   "
                   @click="startAccountJob('quota', row)"
                   >刷新额度</el-button
@@ -1615,6 +1629,12 @@ function downloadHref(link?: string) {
               <el-descriptions-item label="可用数据额度">{{
                 numberText(detail.quota?.available)
               }}</el-descriptions-item>
+              <el-descriptions-item
+                v-if="detail.quota_disabled"
+                label="账号状态"
+              >
+                额度不足，已自动停用
+              </el-descriptions-item>
               <el-descriptions-item label="实时余额">{{
                 numberText(detail.quota?.free_num)
               }}</el-descriptions-item>
@@ -1630,7 +1650,9 @@ function downloadHref(link?: string) {
               <el-button
                 type="primary"
                 :disabled="
-                  accountBusy(detail.id) || !detail.enabled || !detail.password
+                  accountBusy(detail.id) ||
+                  !sessionAllowed(detail) ||
+                  !detail.password
                 "
                 @click="showLogin(detail)"
                 >登录账号</el-button
@@ -1638,7 +1660,7 @@ function downloadHref(link?: string) {
               <el-button
                 :disabled="
                   accountBusy(detail.id) ||
-                  !detail.enabled ||
+                  !sessionAllowed(detail) ||
                   !hasSession(detail)
                 "
                 @click="startAccountJob('quota', detail)"

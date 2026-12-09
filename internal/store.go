@@ -15,18 +15,19 @@ import (
 )
 
 type Account struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	Email     string           `json:"email"`
-	Password  string           `json:"password"`
-	Enabled   bool             `json:"enabled"`
-	Revision  string           `json:"revision"`
-	Session   Session          `json:"session"`
-	Quota     *Quota           `json:"quota,omitempty"`
-	Downloads []DownloadRecord `json:"downloads"`
-	LastError string           `json:"last_error,omitempty"`
-	CreatedAt time.Time        `json:"created_at"`
-	UpdatedAt time.Time        `json:"updated_at"`
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Email         string           `json:"email"`
+	Password      string           `json:"password"`
+	Enabled       bool             `json:"enabled"`
+	QuotaDisabled bool             `json:"quota_disabled"`
+	Revision      string           `json:"revision"`
+	Session       Session          `json:"session"`
+	Quota         *Quota           `json:"quota,omitempty"`
+	Downloads     []DownloadRecord `json:"downloads"`
+	LastError     string           `json:"last_error,omitempty"`
+	CreatedAt     time.Time        `json:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at"`
 }
 
 type Job struct {
@@ -132,6 +133,9 @@ func initializeStore(db *sql.DB) error {
 	if _, err = tx.Exec(tokenPolicySchema); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(accountQuotaSchema); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(batchLoginSchema + `
 CREATE TABLE IF NOT EXISTS task_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), max_concurrent_tasks INTEGER NOT NULL CHECK(max_concurrent_tasks>=0)
@@ -222,6 +226,7 @@ func OpenStore(dir string) (*Store, error) {
 		}
 		next.Jobs[id] = job
 	}
+	applyAccountQuotaPolicy(&next)
 	if err = s.persist(next, nil); err != nil {
 		return nil, err
 	}
@@ -265,14 +270,14 @@ func (s *Store) load() error {
 	if err == nil && decodeJSON([]byte(captcha), &s.state.Settings.CaptchaAPI) != nil {
 		return fmt.Errorf("invalid captcha settings JSON")
 	}
-	rows, err := s.db.Query("SELECT id,name,email,password,enabled,revision,access_token,refresh_token,user_info,login_at,quota,last_error,created_at,updated_at FROM accounts")
+	rows, err := s.db.Query(`SELECT a.id,a.name,a.email,a.password,a.enabled,a.revision,a.access_token,a.refresh_token,a.user_info,a.login_at,a.quota,a.last_error,a.created_at,a.updated_at,q.account_id IS NOT NULL FROM accounts a LEFT JOIN quota_disabled_accounts q ON q.account_id=a.id`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var a Account
 		var info, login, quota, created, updated string
-		if err = rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.Enabled, &a.Revision, &a.Session.AccessToken, &a.Session.RefreshToken, &info, &login, &quota, &a.LastError, &created, &updated); err != nil {
+		if err = rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.Enabled, &a.Revision, &a.Session.AccessToken, &a.Session.RefreshToken, &info, &login, &quota, &a.LastError, &created, &updated, &a.QuotaDisabled); err != nil {
 			rows.Close()
 			return err
 		}
@@ -379,6 +384,14 @@ func (s *Store) persist(next State, after func(*sql.Tx) error) error {
 		if err != nil {
 			return err
 		}
+		if a.QuotaDisabled {
+			_, err = tx.Exec("INSERT OR IGNORE INTO quota_disabled_accounts(account_id) VALUES(?)", id)
+		} else {
+			_, err = tx.Exec("DELETE FROM quota_disabled_accounts WHERE account_id=?", id)
+		}
+		if err != nil {
+			return err
+		}
 		if _, err = tx.Exec("DELETE FROM downloads WHERE account_id=?", id); err != nil {
 			return err
 		}
@@ -467,6 +480,7 @@ func (s *Store) update(fn func(*State) error, after func(*sql.Tx) error) error {
 	if err := fn(&next); err != nil {
 		return err
 	}
+	applyAccountQuotaPolicy(&next)
 	if err := s.persist(next, after); err != nil {
 		var typed *Error
 		if errors.As(err, &typed) {

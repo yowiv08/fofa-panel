@@ -260,7 +260,7 @@ func (r *jobRunner) switchAccount(jobID string, candidates []string) (string, er
 		}
 		if err := r.store.Update(func(state *State) error {
 			a, ok := state.Accounts[id]
-			if !ok || !a.Enabled || a.Session.AccessToken == "" {
+			if !ok || !a.sessionAllowed() || a.Session.AccessToken == "" {
 				return NewError(409, "configuration_changed", "账号状态已变化")
 			}
 			j := state.Jobs[jobID]

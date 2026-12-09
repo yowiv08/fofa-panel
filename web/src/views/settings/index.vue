@@ -910,7 +910,9 @@ onBeforeUnmount(() => {
                 controls-position="right"
                 data-testid="settings-query-threshold"
               />
-              <p class="field-hint">默认 50，超过阈值时使用下载。</p>
+              <p class="field-hint">
+                默认 50，超过阈值时使用下载；账号剩余额度低于阈值时自动停用。
+              </p>
             </el-form-item>
             <el-form-item
               label="每页条数上限（条）"

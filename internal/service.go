@@ -24,11 +24,13 @@ func (s *Server) searchCandidates(state State, request SearchRequest, attempted 
 	accounts := make([]Account, 0, len(state.Accounts))
 	reserved := false
 	for _, a := range state.Accounts {
-		if !a.Enabled || attempted[a.ID] || (request.AccountID != "" && request.AccountID != a.ID) {
+		if !a.sessionAllowed() || attempted[a.ID] || (request.AccountID != "" && request.AccountID != a.ID) {
 			continue
 		}
 		if matchingDownload(a, request, state.Settings.QueryThreshold) {
 			reserved = true
+		} else if a.Quota != nil && a.Quota.RequireThreshold(state.Settings.QueryThreshold) != nil {
+			continue
 		}
 		if a.Session.AccessToken != "" {
 			accounts = append(accounts, a)
@@ -80,7 +82,7 @@ func (s *Server) submitTokenSearch(request SearchRequest, idempotency, reservati
 		if !ok {
 			return Job{}, false, NewError(404, "account_not_found", "账号不存在")
 		}
-		if !a.Enabled {
+		if !a.sessionAllowed() {
 			return Job{}, false, NewError(409, "account_disabled", "账号已停用")
 		}
 		if a.Session.AccessToken == "" {
@@ -88,16 +90,39 @@ func (s *Server) submitTokenSearch(request SearchRequest, idempotency, reservati
 		}
 		revision = a.Revision
 	}
+	hash := Fingerprint([]any{"search", request, revision, state.SettingsRevision, request.Mode(state.Settings.QueryThreshold)})
+	// Quota suspension must not prevent recovering an accepted request whose
+	// response was lost after it consumed the account's remaining data.
+	if idempotency != "" {
+		key := Fingerprint(idempotency)
+		for _, job := range state.Jobs {
+			if job.IdempotencyHash == key {
+				return s.jobs.startWithTokenRequest("search", nil, hash, idempotency, s.searchWork(request, state), reservationID)
+			}
+		}
+	}
+	if request.AccountID != "" {
+		a := state.Accounts[request.AccountID]
+		if a.Quota != nil && !matchingDownload(a, request, state.Settings.QueryThreshold) {
+			if err := a.Quota.RequireThreshold(state.Settings.QueryThreshold); err != nil {
+				return Job{}, false, err
+			}
+		}
+	}
 	candidates := s.searchCandidates(state, request, nil)
 	if len(candidates) == 0 {
 		for _, a := range state.Accounts {
-			if a.Enabled && matchingDownload(a, request, state.Settings.QueryThreshold) {
+			if a.sessionAllowed() && matchingDownload(a, request, state.Settings.QueryThreshold) {
 				return Job{}, false, NewError(401, "not_logged_in", "已有下载的账号登录态已失效，请重新登录该账号后恢复下载")
+			}
+		}
+		for _, a := range state.Accounts {
+			if a.QuotaDisabled && a.Session.AccessToken != "" {
+				return Job{}, false, NewError(409, "pool_empty", "账号池没有达到查询额度阈值的可用账号")
 			}
 		}
 		return Job{}, false, NewError(409, "pool_empty", "账号池没有启用且已登录的 FOFA 账号")
 	}
-	hash := Fingerprint([]any{"search", request, revision, state.SettingsRevision, request.Mode(state.Settings.QueryThreshold)})
 	return s.jobs.startWithTokenRequest("search", candidates, hash, idempotency, s.searchWork(request, state), reservationID)
 }
 

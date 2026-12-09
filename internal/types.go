@@ -130,6 +130,13 @@ func (q Quota) RequireQueries() error {
 	return nil
 }
 
+func (q Quota) RequireThreshold(threshold int) error {
+	if q.Available < int64(threshold) {
+		return NewError(402, "quota_exhausted", fmt.Sprintf("账号剩余 %d 条数据额度，低于查询阈值 %d 条", q.Available, threshold))
+	}
+	return nil
+}
+
 type SearchRequest struct {
 	AccountID string   `json:"account_id"`
 	Query     string   `json:"query"`
