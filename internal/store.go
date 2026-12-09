@@ -139,6 +139,9 @@ CREATE TABLE IF NOT EXISTS task_settings (
 CREATE TABLE IF NOT EXISTS query_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), query_threshold INTEGER NOT NULL CHECK(query_threshold>0),
  max_page_size INTEGER NOT NULL CHECK(max_page_size>0)
+);
+CREATE TABLE IF NOT EXISTS access_settings (
+ id INTEGER PRIMARY KEY CHECK(id=1), same_origin_only INTEGER NOT NULL CHECK(same_origin_only IN (0,1))
 );`); err != nil {
 		return err
 	}
@@ -231,7 +234,7 @@ func OpenStore(dir string) (*Store, error) {
 }
 
 func (s *Store) load() error {
-	s.state = State{Version: schemaVersion, Settings: Config{MaxConcurrentTasks: DefaultTaskConcurrency, QueryThreshold: DefaultQueryThreshold, MaxPageSize: DefaultMaxPageSize, YesCaptchaEndpoint: "international", DownloadOrigins: []string{}}, SettingsRevision: NewID(), Accounts: map[string]Account{}, Jobs: map[string]Job{}}
+	s.state = State{Version: schemaVersion, Settings: Config{MaxConcurrentTasks: DefaultTaskConcurrency, QueryThreshold: DefaultQueryThreshold, MaxPageSize: DefaultMaxPageSize, SameOriginOnly: true, YesCaptchaEndpoint: "international", DownloadOrigins: []string{}}, SettingsRevision: NewID(), Accounts: map[string]Account{}, Jobs: map[string]Job{}}
 	s.state.Settings.CaptchaProvider = "yescaptcha"
 	s.state.Settings.CaptchaAPI = CaptchaAPIConfig{Method: "POST", Headers: map[string]string{}, TimeoutSeconds: 60}
 	limitErr := s.db.QueryRow("SELECT max_concurrent_tasks FROM task_settings WHERE id=1").Scan(&s.state.Settings.MaxConcurrentTasks)
@@ -241,6 +244,10 @@ func (s *Store) load() error {
 	queryErr := s.db.QueryRow("SELECT query_threshold,max_page_size FROM query_settings WHERE id=1").Scan(&s.state.Settings.QueryThreshold, &s.state.Settings.MaxPageSize)
 	if queryErr != nil && !errors.Is(queryErr, sql.ErrNoRows) {
 		return queryErr
+	}
+	accessErr := s.db.QueryRow("SELECT same_origin_only FROM access_settings WHERE id=1").Scan(&s.state.Settings.SameOriginOnly)
+	if accessErr != nil && !errors.Is(accessErr, sql.ErrNoRows) {
+		return accessErr
 	}
 	var origins string
 	err := s.db.QueryRow("SELECT yescaptcha_key,yescaptcha_endpoint,proxy_url,download_origins,revision FROM settings WHERE id=1").Scan(&s.state.Settings.YesCaptchaKey, &s.state.Settings.YesCaptchaEndpoint, &s.state.Settings.ProxyURL, &origins, &s.state.SettingsRevision)
@@ -354,6 +361,9 @@ func (s *Store) persist(next State, after func(*sql.Tx) error) error {
 	if _, err = tx.Exec(`INSERT INTO query_settings(id,query_threshold,max_page_size) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET query_threshold=excluded.query_threshold,max_page_size=excluded.max_page_size`, next.Settings.QueryThreshold, next.Settings.MaxPageSize); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(`INSERT INTO access_settings(id,same_origin_only) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET same_origin_only=excluded.same_origin_only`, next.Settings.SameOriginOnly); err != nil {
+		return err
+	}
 	for id := range s.state.Accounts {
 		if _, ok := next.Accounts[id]; !ok {
 			if _, err = tx.Exec("DELETE FROM accounts WHERE id=?", id); err != nil {
@@ -435,6 +445,12 @@ func (s *Store) maxPageSize() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.state.Settings.MaxPageSize
+}
+
+func (s *Store) sameOriginOnly() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.Settings.SameOriginOnly
 }
 
 func (s *Store) Update(fn func(*State) error) error {

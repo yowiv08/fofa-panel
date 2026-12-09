@@ -43,6 +43,7 @@ type Config struct {
 	MaxConcurrentTasks int              `json:"max_concurrent_tasks"`
 	QueryThreshold     int              `json:"query_threshold"`
 	MaxPageSize        int              `json:"max_page_size"`
+	SameOriginOnly     bool             `json:"same_origin_only"`
 	CaptchaProvider    string           `json:"captcha_provider"`
 	CaptchaAPI         CaptchaAPIConfig `json:"captcha_api"`
 	YesCaptchaKey      string           `json:"yescaptcha_key"`

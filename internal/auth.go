@@ -61,8 +61,8 @@ func (s *Server) authenticate(r *http.Request) (*http.Request, error) {
 	return r.WithContext(context.WithValue(r.Context(), panelIdentityKey{}, panelIdentity{session: token})), nil
 }
 
-// Browsers must stay on the application's origin, including for public setup,
-// login and logout. External clients authenticate separately through key.
+// When enabled, the origin restriction also covers setup, login and logout.
+// External clients authenticate separately through key.
 func sameOriginRequest(r *http.Request) bool {
 	if values := r.Header.Values("Sec-Fetch-Site"); len(values) != 0 {
 		if len(values) != 1 || (values[0] != "same-origin" && values[0] != "none") {
@@ -100,18 +100,36 @@ func sameOriginRequest(r *http.Request) bool {
 	return port(origin) == port(target)
 }
 
-func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
+func (s *Server) sessionCookiePolicy(r *http.Request) (http.SameSite, bool) {
+	sameSite, secure := http.SameSiteStrictMode, r.TLS != nil
+	if !s.store.sameOriginOnly() {
+		// HTTPS may terminate at a reverse proxy. This header can only make the
+		// cookie Secure; it never relaxes origin checks or authenticates a caller.
+		if forwarded := r.Header.Values("X-Forwarded-Proto"); len(forwarded) == 1 && forwarded[0] == "https" {
+			secure = true
+		}
+		// Browsers only accept SameSite=None cookies over HTTPS.
+		if secure {
+			sameSite = http.SameSiteNoneMode
+		}
+	}
+	return sameSite, secure
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
+	sameSite, secure := s.sessionCookiePolicy(r)
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookieName, Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+		SameSite: sameSite, Secure: secure,
 		Expires: expires, MaxAge: int(sessionLifetime.Seconds()),
 	})
 }
 
-func expireSessionCookie(w http.ResponseWriter, r *http.Request) {
+func (s *Server) expireSessionCookie(w http.ResponseWriter, r *http.Request) {
+	sameSite, secure := s.sessionCookiePolicy(r)
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookieName, Value: "", Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+		SameSite: sameSite, Secure: secure,
 		Expires: time.Unix(1, 0).UTC(), MaxAge: -1,
 	})
 }
@@ -159,7 +177,7 @@ func (s *Server) setupAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, NewError(http.StatusConflict, "already_initialized", "面板管理员已初始化，请登录"))
 		return
 	}
-	setSessionCookie(w, r, token, *state.ExpiresAt)
+	s.setSessionCookie(w, r, token, *state.ExpiresAt)
 	writeJSON(w, http.StatusCreated, state)
 }
 
@@ -174,7 +192,7 @@ func (s *Server) loginAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	setSessionCookie(w, r, token, *state.ExpiresAt)
+	s.setSessionCookie(w, r, token, *state.ExpiresAt)
 	writeJSON(w, http.StatusOK, state)
 }
 
@@ -188,7 +206,7 @@ func (s *Server) logoutAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	expireSessionCookie(w, r)
+	s.expireSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -207,7 +225,7 @@ func (s *Server) patchAuthCredentials(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	setSessionCookie(w, r, token, *state.ExpiresAt)
+	s.setSessionCookie(w, r, token, *state.ExpiresAt)
 	writeJSON(w, http.StatusOK, state)
 }
 

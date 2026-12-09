@@ -111,6 +111,7 @@ export interface SettingsPatch {
   max_concurrent_tasks?: number;
   query_threshold?: number;
   max_page_size?: number;
+  same_origin_only?: boolean;
   captcha_provider?: "yescaptcha" | "custom";
   captcha_api?: CaptchaAPIConfig;
   yescaptcha_key?: string;

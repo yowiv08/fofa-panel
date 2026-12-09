@@ -33,6 +33,7 @@ const form = reactive({
   max_concurrent_tasks: 5,
   query_threshold: 50,
   max_page_size: 3000,
+  same_origin_only: true,
   captcha_provider: "yescaptcha" as "yescaptcha" | "custom",
   captcha_url: "",
   captcha_method: "POST" as "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -79,6 +80,7 @@ function editableSettings(): SettingsPatch {
     max_concurrent_tasks: form.max_concurrent_tasks ?? 5,
     query_threshold: form.query_threshold,
     max_page_size: form.max_page_size,
+    same_origin_only: form.same_origin_only,
     captcha_provider: form.captcha_provider,
     captcha_api: {
       url: form.captcha_url.trim(),
@@ -107,6 +109,7 @@ const dirty = computed(() => {
       (savedSettings.value.max_concurrent_tasks ?? 5) ||
     next.query_threshold !== (savedSettings.value.query_threshold ?? 50) ||
     next.max_page_size !== (savedSettings.value.max_page_size ?? 3000) ||
+    next.same_origin_only !== (savedSettings.value.same_origin_only ?? true) ||
     next.captcha_provider !==
       (savedSettings.value.captcha_provider || "yescaptcha") ||
     JSON.stringify(next.captcha_api) !==
@@ -330,6 +333,7 @@ function fillForm(settings: Settings) {
   form.max_concurrent_tasks = settings.max_concurrent_tasks ?? 5;
   form.query_threshold = settings.query_threshold ?? 50;
   form.max_page_size = settings.max_page_size ?? 3000;
+  form.same_origin_only = settings.same_origin_only ?? true;
   form.captcha_provider = settings.captcha_provider || "yescaptcha";
   form.captcha_url = settings.captcha_api?.url || "";
   form.captcha_method = settings.captcha_api?.method || "POST";
@@ -707,6 +711,22 @@ onBeforeUnmount(() => {
             </p>
           </el-form-item>
           <el-form-item
+            label="同源访问限制"
+            prop="same_origin_only"
+            for="settings-same-origin-only"
+          >
+            <el-switch
+              id="settings-same-origin-only"
+              v-model="form.same_origin_only"
+              active-text="开启"
+              inactive-text="关闭"
+              data-testid="settings-same-origin-only"
+            />
+            <p class="field-hint">
+              默认开启。关闭后允许跨站请求，接口仍需登录或 API Token。
+            </p>
+          </el-form-item>
+          <el-form-item
             label="FOFA 请求代理"
             prop="proxy_url"
             for="settings-proxy-url"
@@ -743,7 +763,7 @@ onBeforeUnmount(() => {
             </p>
           </el-form-item>
           <p class="field-hint settings-effect">
-            修改验证码或连接配置会取消相关任务；调整并发上限或查询规则时，已提交的任务继续执行。
+            修改验证码或连接配置会取消相关任务；调整并发上限、查询规则或同源访问限制时，已提交的任务继续执行。
           </p>
           <div class="settings-save-bar">
             <el-button

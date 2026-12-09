@@ -82,8 +82,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	if !sameOriginRequest(r) {
-		err := NewError(http.StatusForbidden, "origin_denied", "请求须来自面板同源页面，不允许跨站访问")
+	sameOriginOnly := s.store.sameOriginOnly()
+	if sameOriginOnly && !sameOriginRequest(r) {
+		err := NewError(http.StatusForbidden, "origin_denied", "已启用同源访问限制，请从面板同源页面访问或在设置中关闭")
 		if publicAPI {
 			writePublicError(w, err)
 		} else {
@@ -102,6 +103,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			http.NotFound(w, r)
 		}
+		return
+	}
+	if !sameOriginOnly && s.allowCrossOrigin(w, r, publicAPI) {
 		return
 	}
 	if publicAPI {

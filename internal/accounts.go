@@ -321,7 +321,7 @@ func publicSettings(cfg Config) map[string]any {
 	if origins == nil {
 		origins = []string{}
 	}
-	return map[string]any{"max_concurrent_tasks": cfg.MaxConcurrentTasks, "captcha_provider": cfg.CaptchaProvider, "captcha_api": cfg.CaptchaAPI, "captcha_configured": cfg.captchaConfigured(), "yescaptcha_key": cfg.YesCaptchaKey, "yescaptcha_configured": cfg.YesCaptchaKey != "", "yescaptcha_endpoint": cfg.YesCaptchaEndpoint, "proxy_url": cfg.ProxyURL, "download_origins": origins, "query_threshold": cfg.QueryThreshold, "max_page_size": cfg.MaxPageSize}
+	return map[string]any{"max_concurrent_tasks": cfg.MaxConcurrentTasks, "captcha_provider": cfg.CaptchaProvider, "captcha_api": cfg.CaptchaAPI, "captcha_configured": cfg.captchaConfigured(), "yescaptcha_key": cfg.YesCaptchaKey, "yescaptcha_configured": cfg.YesCaptchaKey != "", "yescaptcha_endpoint": cfg.YesCaptchaEndpoint, "proxy_url": cfg.ProxyURL, "download_origins": origins, "query_threshold": cfg.QueryThreshold, "max_page_size": cfg.MaxPageSize, "same_origin_only": cfg.SameOriginOnly}
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -333,6 +333,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		MaxConcurrentTasks *int              `json:"max_concurrent_tasks"`
 		QueryThreshold     *int              `json:"query_threshold"`
 		MaxPageSize        *int              `json:"max_page_size"`
+		SameOriginOnly     *bool             `json:"same_origin_only"`
 		CaptchaProvider    *string           `json:"captcha_provider"`
 		CaptchaAPI         *CaptchaAPIConfig `json:"captcha_api"`
 		YesCaptchaKey      *string           `json:"yescaptcha_key"`
@@ -371,6 +372,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			cfg.DownloadOrigins = *body.DownloadOrigins
 		}
 		connectionChanged = before != Fingerprint(cfg)
+		if body.SameOriginOnly != nil {
+			cfg.SameOriginOnly = *body.SameOriginOnly
+		}
 		if body.MaxConcurrentTasks != nil {
 			cfg.MaxConcurrentTasks = *body.MaxConcurrentTasks
 		}
