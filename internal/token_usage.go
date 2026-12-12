@@ -19,6 +19,9 @@ func (s *Store) beginTokenRequest(key string, rows int64) (tokenReservation, err
 		return reservation, NewError(400, "invalid_pagination", "查询条数无效")
 	}
 	err := s.authTransaction(func(tx *sql.Tx) error {
+		if !s.hasTableLocked("api_token_policies") || !s.hasTableLocked("api_token_requests") {
+			return migrationRequiredError("当前数据库缺少 API Token 策略表，请先在“设置 → 数据库迁移”中执行迁移")
+		}
 		token, err := activeAPIToken(tx, key)
 		if err != nil {
 			return err
@@ -159,6 +162,9 @@ func settleJobTokenRequests(tx *sql.Tx, jobID string) error {
 
 func (s *Store) recoverTokenRequests() error {
 	return s.authTransaction(func(tx *sql.Tx) error {
+		if !s.hasTableLocked("api_token_requests") || !s.hasTableLocked("api_token_policies") {
+			return nil
+		}
 		// No job could start without committing the attachment in its transaction.
 		if _, err := tx.Exec("DELETE FROM api_token_requests WHERE job_id IS NULL"); err != nil {
 			return err

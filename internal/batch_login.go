@@ -41,6 +41,9 @@ func (s *Store) loginBatchByKey(key string) (*loginBatch, error) {
 	if s.lock == nil {
 		return nil, NewError(503, "store_closed", "后端正在关闭")
 	}
+	if !s.hasTableLocked("login_batches") {
+		return nil, migrationRequiredError("当前数据库缺少批量登录记录表，请先在“设置 → 数据库迁移”中执行迁移")
+	}
 	batch := &loginBatch{IdempotencyHash: key}
 	var jobs, skipped, created string
 	err := s.db.QueryRow("SELECT id,request_hash,job_ids,skipped,created_at FROM login_batches WHERE idempotency_hash=?", key).Scan(&batch.ID, &batch.RequestHash, &jobs, &skipped, &created)

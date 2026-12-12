@@ -59,11 +59,13 @@ type State struct {
 }
 
 type Store struct {
-	mu    sync.RWMutex
-	dir   string
-	db    *sql.DB
-	state State
-	lock  *os.File
+	mu        sync.RWMutex
+	dir       string
+	db        *sql.DB
+	dbVersion int
+	tables    map[string]bool
+	state     State
+	lock      *os.File
 }
 
 const schema = `
@@ -119,57 +121,41 @@ PRAGMA user_version=4;`
 
 const schemaVersion = 4
 
-func initializeStore(db *sql.DB) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+func initializeStore(db *sql.DB) (int, map[string]bool, error) {
 	var version int
-	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return err
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, nil, err
 	}
 	switch version {
 	case 0:
+		tx, err := db.Begin()
+		if err != nil {
+			return 0, nil, err
+		}
+		defer tx.Rollback()
 		if _, err = tx.Exec(schema + authSchema); err != nil {
-			return fmt.Errorf("create SQLite schema: %w", err)
+			return 0, nil, fmt.Errorf("create SQLite schema: %w", err)
+		}
+		if err = ensureAuxTables(tx); err != nil {
+			return 0, nil, fmt.Errorf("create SQLite extension schema: %w", err)
 		}
 		if _, err = tx.Exec("PRAGMA user_version=4"); err != nil {
-			return err
+			return 0, nil, err
 		}
-	case 3:
-		if _, err = tx.Exec(migrateV3ToV4); err != nil {
-			return fmt.Errorf("migrate SQLite schema to v4: %w", err)
+		if err = tx.Commit(); err != nil {
+			return 0, nil, err
 		}
-	case schemaVersion:
+		version = schemaVersion
+	case 3, schemaVersion:
+		// Existing databases are never auto-migrated on startup.
 	default:
-		return fmt.Errorf("database schema %d is not supported; remove the disposable development data directory and restart", version)
+		return 0, nil, fmt.Errorf("database schema %d is not supported; remove the disposable development data directory and restart", version)
 	}
-	// The optional provider settings have their own singleton row. Adding this
-	// feature does not rewrite existing account, session, token or result tables.
-	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS captcha_settings (id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT NOT NULL, api TEXT NOT NULL)`); err != nil {
-		return err
+	tables, err := readTableSet(db)
+	if err != nil {
+		return 0, nil, err
 	}
-	if _, err = tx.Exec(tokenPolicySchema); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(accountQuotaSchema); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(batchLoginSchema + `
-CREATE TABLE IF NOT EXISTS task_settings (
- id INTEGER PRIMARY KEY CHECK(id=1), max_concurrent_tasks INTEGER NOT NULL CHECK(max_concurrent_tasks>=0)
-);
-CREATE TABLE IF NOT EXISTS query_settings (
- id INTEGER PRIMARY KEY CHECK(id=1), query_threshold INTEGER NOT NULL CHECK(query_threshold>0),
- max_page_size INTEGER NOT NULL CHECK(max_page_size>0)
-);
-CREATE TABLE IF NOT EXISTS access_settings (
- id INTEGER PRIMARY KEY CHECK(id=1), same_origin_only INTEGER NOT NULL CHECK(same_origin_only IN (0,1))
-);`); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return version, tables, nil
 }
 
 func marshalJSON(v any) ([]byte, error) { return json.Marshal(v) }
@@ -217,27 +203,16 @@ func OpenStore(dir string) (*Store, error) {
 	}()
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	for _, query := range []string{"PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=OFF", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL"} {
+	for _, query := range []string{"PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL"} {
 		if _, err = db.Exec(query); err != nil {
 			return nil, fmt.Errorf("initialize SQLite: %w", err)
 		}
 	}
-	if err = initializeStore(db); err != nil {
+	version, tables, err := initializeStore(db)
+	if err != nil {
 		return nil, err
 	}
-	if _, err = db.Exec("PRAGMA foreign_keys=ON"); err != nil {
-		return nil, fmt.Errorf("enable foreign keys: %w", err)
-	}
-	fkRows, err := db.Query("PRAGMA foreign_key_check")
-	if err != nil {
-		return nil, fmt.Errorf("check foreign keys: %w", err)
-	}
-	hasFKError := fkRows.Next()
-	fkRows.Close()
-	if hasFKError {
-		return nil, fmt.Errorf("SQLite foreign key integrity check failed")
-	}
-	s := &Store{dir: dir, db: db, lock: lock}
+	s := &Store{dir: dir, db: db, dbVersion: version, tables: tables, lock: lock}
 	if err = s.load(); err != nil {
 		return nil, err
 	}
@@ -258,7 +233,9 @@ func OpenStore(dir string) (*Store, error) {
 		}
 		next.Jobs[id] = job
 	}
-	applyAccountQuotaPolicy(&next)
+	if s.hasTableLocked("quota_disabled_accounts") {
+		applyAccountQuotaPolicy(&next)
+	}
 	if err = s.persist(next, nil); err != nil {
 		return nil, err
 	}
@@ -271,20 +248,26 @@ func OpenStore(dir string) (*Store, error) {
 }
 
 func (s *Store) load() error {
-	s.state = State{Version: schemaVersion, Settings: Config{MaxConcurrentTasks: DefaultTaskConcurrency, QueryThreshold: DefaultQueryThreshold, MaxPageSize: DefaultMaxPageSize, SameOriginOnly: true, YesCaptchaEndpoint: "international", DownloadOrigins: []string{}}, SettingsRevision: NewID(), Accounts: map[string]Account{}, Jobs: map[string]Job{}}
+	s.state = State{Version: s.dbVersion, Settings: Config{MaxConcurrentTasks: DefaultTaskConcurrency, QueryThreshold: DefaultQueryThreshold, MaxPageSize: DefaultMaxPageSize, SameOriginOnly: true, YesCaptchaEndpoint: "international", DownloadOrigins: []string{}}, SettingsRevision: NewID(), Accounts: map[string]Account{}, Jobs: map[string]Job{}}
 	s.state.Settings.CaptchaProvider = "yescaptcha"
 	s.state.Settings.CaptchaAPI = CaptchaAPIConfig{Method: "POST", Headers: map[string]string{}, TimeoutSeconds: 60}
-	limitErr := s.db.QueryRow("SELECT max_concurrent_tasks FROM task_settings WHERE id=1").Scan(&s.state.Settings.MaxConcurrentTasks)
-	if limitErr != nil && !errors.Is(limitErr, sql.ErrNoRows) {
-		return limitErr
+	if s.hasTableLocked("task_settings") {
+		limitErr := s.db.QueryRow("SELECT max_concurrent_tasks FROM task_settings WHERE id=1").Scan(&s.state.Settings.MaxConcurrentTasks)
+		if limitErr != nil && !errors.Is(limitErr, sql.ErrNoRows) {
+			return limitErr
+		}
 	}
-	queryErr := s.db.QueryRow("SELECT query_threshold,max_page_size FROM query_settings WHERE id=1").Scan(&s.state.Settings.QueryThreshold, &s.state.Settings.MaxPageSize)
-	if queryErr != nil && !errors.Is(queryErr, sql.ErrNoRows) {
-		return queryErr
+	if s.hasTableLocked("query_settings") {
+		queryErr := s.db.QueryRow("SELECT query_threshold,max_page_size FROM query_settings WHERE id=1").Scan(&s.state.Settings.QueryThreshold, &s.state.Settings.MaxPageSize)
+		if queryErr != nil && !errors.Is(queryErr, sql.ErrNoRows) {
+			return queryErr
+		}
 	}
-	accessErr := s.db.QueryRow("SELECT same_origin_only FROM access_settings WHERE id=1").Scan(&s.state.Settings.SameOriginOnly)
-	if accessErr != nil && !errors.Is(accessErr, sql.ErrNoRows) {
-		return accessErr
+	if s.hasTableLocked("access_settings") {
+		accessErr := s.db.QueryRow("SELECT same_origin_only FROM access_settings WHERE id=1").Scan(&s.state.Settings.SameOriginOnly)
+		if accessErr != nil && !errors.Is(accessErr, sql.ErrNoRows) {
+			return accessErr
+		}
 	}
 	var origins string
 	err := s.db.QueryRow("SELECT yescaptcha_key,yescaptcha_endpoint,proxy_url,download_origins,revision FROM settings WHERE id=1").Scan(&s.state.Settings.YesCaptchaKey, &s.state.Settings.YesCaptchaEndpoint, &s.state.Settings.ProxyURL, &origins, &s.state.SettingsRevision)
@@ -294,15 +277,21 @@ func (s *Store) load() error {
 	if err == nil && decodeJSON([]byte(origins), &s.state.Settings.DownloadOrigins) != nil {
 		return fmt.Errorf("invalid settings JSON")
 	}
-	var captcha string
-	err = s.db.QueryRow("SELECT provider,api FROM captcha_settings WHERE id=1").Scan(&s.state.Settings.CaptchaProvider, &captcha)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	if s.hasTableLocked("captcha_settings") {
+		var captcha string
+		err = s.db.QueryRow("SELECT provider,api FROM captcha_settings WHERE id=1").Scan(&s.state.Settings.CaptchaProvider, &captcha)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && decodeJSON([]byte(captcha), &s.state.Settings.CaptchaAPI) != nil {
+			return fmt.Errorf("invalid captcha settings JSON")
+		}
 	}
-	if err == nil && decodeJSON([]byte(captcha), &s.state.Settings.CaptchaAPI) != nil {
-		return fmt.Errorf("invalid captcha settings JSON")
+	accountQuery := `SELECT id,name,email,password,enabled,revision,access_token,refresh_token,user_info,login_at,quota,last_error,created_at,updated_at,0 FROM accounts`
+	if s.hasTableLocked("quota_disabled_accounts") {
+		accountQuery = `SELECT a.id,a.name,a.email,a.password,a.enabled,a.revision,a.access_token,a.refresh_token,a.user_info,a.login_at,a.quota,a.last_error,a.created_at,a.updated_at,q.account_id IS NOT NULL FROM accounts a LEFT JOIN quota_disabled_accounts q ON q.account_id=a.id`
 	}
-	rows, err := s.db.Query(`SELECT a.id,a.name,a.email,a.password,a.enabled,a.revision,a.access_token,a.refresh_token,a.user_info,a.login_at,a.quota,a.last_error,a.created_at,a.updated_at,q.account_id IS NOT NULL FROM accounts a LEFT JOIN quota_disabled_accounts q ON q.account_id=a.id`)
+	rows, err := s.db.Query(accountQuery)
 	if err != nil {
 		return err
 	}
@@ -379,6 +368,29 @@ func (s *Store) load() error {
 }
 
 func (s *Store) persist(next State, after func(*sql.Tx) error) error {
+	if !s.hasTableLocked("captcha_settings") && (next.Settings.CaptchaProvider != s.state.Settings.CaptchaProvider || Fingerprint(next.Settings.CaptchaAPI) != Fingerprint(s.state.Settings.CaptchaAPI)) {
+		return migrationRequiredError("当前数据库缺少验证码扩展配置表，请先在“设置 → 数据库迁移”中执行迁移")
+	}
+	if !s.hasTableLocked("task_settings") && next.Settings.MaxConcurrentTasks != s.state.Settings.MaxConcurrentTasks {
+		return migrationRequiredError("当前数据库缺少并发配置表，请先在“设置 → 数据库迁移”中执行迁移")
+	}
+	if !s.hasTableLocked("query_settings") && (next.Settings.QueryThreshold != s.state.Settings.QueryThreshold || next.Settings.MaxPageSize != s.state.Settings.MaxPageSize) {
+		return migrationRequiredError("当前数据库缺少查询规则配置表，请先在“设置 → 数据库迁移”中执行迁移")
+	}
+	if !s.hasTableLocked("access_settings") && next.Settings.SameOriginOnly != s.state.Settings.SameOriginOnly {
+		return migrationRequiredError("当前数据库缺少访问控制配置表，请先在“设置 → 数据库迁移”中执行迁移")
+	}
+	if s.dbVersion < schemaVersion {
+		for id, a := range next.Accounts {
+			if a.Email != "" {
+				continue
+			}
+			old, existed := s.state.Accounts[id]
+			if !existed || old.Email != "" {
+				return migrationRequiredError("当前数据库版本为 v3，保存无邮箱令牌账号需要先迁移到 v4；请先在“设置 → 数据库迁移”中执行迁移")
+			}
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -388,18 +400,26 @@ func (s *Store) persist(next State, after func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO captcha_settings(id,provider,api) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,api=excluded.api`, next.Settings.CaptchaProvider, jsonText(next.Settings.CaptchaAPI))
-	if err != nil {
-		return err
+	if s.hasTableLocked("captcha_settings") {
+		_, err = tx.Exec(`INSERT INTO captcha_settings(id,provider,api) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,api=excluded.api`, next.Settings.CaptchaProvider, jsonText(next.Settings.CaptchaAPI))
+		if err != nil {
+			return err
+		}
 	}
-	if _, err = tx.Exec(`INSERT INTO task_settings(id,max_concurrent_tasks) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET max_concurrent_tasks=excluded.max_concurrent_tasks`, next.Settings.MaxConcurrentTasks); err != nil {
-		return err
+	if s.hasTableLocked("task_settings") {
+		if _, err = tx.Exec(`INSERT INTO task_settings(id,max_concurrent_tasks) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET max_concurrent_tasks=excluded.max_concurrent_tasks`, next.Settings.MaxConcurrentTasks); err != nil {
+			return err
+		}
 	}
-	if _, err = tx.Exec(`INSERT INTO query_settings(id,query_threshold,max_page_size) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET query_threshold=excluded.query_threshold,max_page_size=excluded.max_page_size`, next.Settings.QueryThreshold, next.Settings.MaxPageSize); err != nil {
-		return err
+	if s.hasTableLocked("query_settings") {
+		if _, err = tx.Exec(`INSERT INTO query_settings(id,query_threshold,max_page_size) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET query_threshold=excluded.query_threshold,max_page_size=excluded.max_page_size`, next.Settings.QueryThreshold, next.Settings.MaxPageSize); err != nil {
+			return err
+		}
 	}
-	if _, err = tx.Exec(`INSERT INTO access_settings(id,same_origin_only) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET same_origin_only=excluded.same_origin_only`, next.Settings.SameOriginOnly); err != nil {
-		return err
+	if s.hasTableLocked("access_settings") {
+		if _, err = tx.Exec(`INSERT INTO access_settings(id,same_origin_only) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET same_origin_only=excluded.same_origin_only`, next.Settings.SameOriginOnly); err != nil {
+			return err
+		}
 	}
 	for id := range s.state.Accounts {
 		if _, ok := next.Accounts[id]; !ok {
@@ -416,13 +436,15 @@ func (s *Store) persist(next State, after func(*sql.Tx) error) error {
 		if err != nil {
 			return err
 		}
-		if a.QuotaDisabled {
-			_, err = tx.Exec("INSERT OR IGNORE INTO quota_disabled_accounts(account_id) VALUES(?)", id)
-		} else {
-			_, err = tx.Exec("DELETE FROM quota_disabled_accounts WHERE account_id=?", id)
-		}
-		if err != nil {
-			return err
+		if s.hasTableLocked("quota_disabled_accounts") {
+			if a.QuotaDisabled {
+				_, err = tx.Exec("INSERT OR IGNORE INTO quota_disabled_accounts(account_id) VALUES(?)", id)
+			} else {
+				_, err = tx.Exec("DELETE FROM quota_disabled_accounts WHERE account_id=?", id)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if _, err = tx.Exec("DELETE FROM downloads WHERE account_id=?", id); err != nil {
 			return err
@@ -453,7 +475,7 @@ func (s *Store) persist(next State, after func(*sql.Tx) error) error {
 		if err != nil {
 			return err
 		}
-		if j.Terminal() {
+		if j.Terminal() && s.hasTableLocked("api_token_requests") && s.hasTableLocked("api_token_policies") {
 			if err = settleJobTokenRequests(tx, j.ID); err != nil {
 				return err
 			}
@@ -512,7 +534,9 @@ func (s *Store) update(fn func(*State) error, after func(*sql.Tx) error) error {
 	if err := fn(&next); err != nil {
 		return err
 	}
-	applyAccountQuotaPolicy(&next)
+	if s.hasTableLocked("quota_disabled_accounts") {
+		applyAccountQuotaPolicy(&next)
+	}
 	if err := s.persist(next, after); err != nil {
 		var typed *Error
 		if errors.As(err, &typed) {
@@ -579,6 +603,11 @@ func (s *Store) SaveResult(id string, result *SearchResult) error {
 func (s *Store) ReadResult(id string) (*SearchResult, error) {
 	if !idPattern.MatchString(id) {
 		return nil, NewError(400, "invalid_id", "任务编号无效")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.lock == nil {
+		return nil, NewError(503, "store_closed", "后端正在关闭")
 	}
 	var raw string
 	err := s.db.QueryRow("SELECT result_json FROM search_results WHERE job_id=?", id).Scan(&raw)

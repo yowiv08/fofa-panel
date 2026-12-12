@@ -155,6 +155,9 @@ func (s *Store) listAPITokens(session string) ([]APIToken, error) {
 	if err := requirePanelSession(s.db, session); err != nil {
 		return nil, authStorageError(err)
 	}
+	if !s.hasTableLocked("api_token_policies") || !s.hasTableLocked("api_token_requests") {
+		return nil, migrationRequiredError("当前数据库缺少 API Token 策略表，请先在“设置 → 数据库迁移”中执行迁移")
+	}
 	rows, err := s.db.Query(tokenSelect + " ORDER BY t.created_at DESC,t.id")
 	if err != nil {
 		return nil, authStorageError(err)
@@ -176,6 +179,9 @@ func (s *Store) createAPIToken(session string, input TokenCreate) (APIToken, err
 	err := s.authTransaction(func(tx *sql.Tx) error {
 		if err := requirePanelSession(tx, session); err != nil {
 			return err
+		}
+		if !s.hasTableLocked("api_token_policies") || !s.hasTableLocked("api_token_requests") {
+			return migrationRequiredError("当前数据库缺少 API Token 策略表，请先在“设置 → 数据库迁移”中执行迁移")
 		}
 		name, err := tokenName(input.Name)
 		if err != nil {
@@ -212,6 +218,9 @@ func (s *Store) updateAPIToken(session, id string, patch TokenPatch) (APIToken, 
 	err := s.authTransaction(func(tx *sql.Tx) error {
 		if err := requirePanelSession(tx, session); err != nil {
 			return err
+		}
+		if !s.hasTableLocked("api_token_policies") || !s.hasTableLocked("api_token_requests") {
+			return migrationRequiredError("当前数据库缺少 API Token 策略表，请先在“设置 → 数据库迁移”中执行迁移")
 		}
 		var err error
 		token, err = scanAPIToken(tx.QueryRow(tokenSelect+" WHERE t.id=?", id))
@@ -262,6 +271,9 @@ func (s *Store) resetAPITokenUsage(session, id string) (APIToken, error) {
 	err := s.authTransaction(func(tx *sql.Tx) error {
 		if err := requirePanelSession(tx, session); err != nil {
 			return err
+		}
+		if !s.hasTableLocked("api_token_policies") || !s.hasTableLocked("api_token_requests") {
+			return migrationRequiredError("当前数据库缺少 API Token 策略表，请先在“设置 → 数据库迁移”中执行迁移")
 		}
 		var err error
 		token, err = scanAPIToken(tx.QueryRow(tokenSelect+" WHERE t.id=?", id))

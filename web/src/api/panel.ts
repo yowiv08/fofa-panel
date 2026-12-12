@@ -19,6 +19,8 @@ import type {
   BatchLoginAccepted,
   BatchLoginInput,
   CredentialsChange,
+  DatabaseMigrationResult,
+  DatabaseMigrationStatus,
   Download,
   Job,
   JobAccepted,
@@ -206,6 +208,10 @@ export const api = {
   settings: () => request<Settings>("GET", "/settings"),
   patchSettings: (body: SettingsPatch) =>
     request<Settings>("PATCH", "/settings", body),
+  databaseMigration: () =>
+    request<DatabaseMigrationStatus>("GET", "/database/migration"),
+  migrateDatabase: () =>
+    request<DatabaseMigrationResult>("POST", "/database/migrate", {}),
   startAccountJob: (
     id: string,
     kind: "login" | "quota",

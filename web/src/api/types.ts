@@ -136,9 +136,30 @@ export interface SettingsPatch {
   proxy_url?: string;
   download_origins?: string[];
 }
+
+export interface DatabaseMigrationStep {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export interface DatabaseMigrationStatus {
+  current_version: number;
+  target_version: number;
+  needs_migration: boolean;
+  pending_steps: DatabaseMigrationStep[];
+}
+
+export interface DatabaseMigrationResult extends DatabaseMigrationStatus {
+  migrated: boolean;
+  previous_version: number;
+  applied_steps: DatabaseMigrationStep[];
+}
+
 export interface Settings extends SettingsPatch {
   captcha_configured?: boolean;
   yescaptcha_configured?: boolean;
+  database?: DatabaseMigrationStatus;
 }
 
 export interface SearchRequest {

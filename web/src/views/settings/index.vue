@@ -9,7 +9,12 @@ import {
   reactive,
   ref
 } from "vue";
-import { ElMessage, type FormInstance, type FormRules } from "element-plus";
+import {
+  ElMessage,
+  ElMessageBox,
+  type FormInstance,
+  type FormRules
+} from "element-plus";
 import {
   api,
   type CredentialsChange,
@@ -25,8 +30,10 @@ defineOptions({ name: "Settings" });
 const savedSettings = ref<Settings | null>(null);
 const loading = ref(false);
 const saving = ref(false);
+const migrating = ref(false);
 const loadError = ref("");
 const saveError = ref("");
+const migrateError = ref("");
 const formRef = ref<FormInstance>();
 const queryFormRef = ref<FormInstance>();
 const form = reactive({
@@ -135,6 +142,7 @@ const configured = computed(
     savedSettings.value?.captcha_configured ??
     Boolean(savedSettings.value?.yescaptcha_key)
 );
+const databaseStatus = computed(() => savedSettings.value?.database ?? null);
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "操作失败，请稍后重试";
@@ -352,7 +360,8 @@ function fillForm(settings: Settings) {
 }
 
 async function resetForm() {
-  if (!savedSettings.value || loading.value || saving.value) return;
+  if (!savedSettings.value || loading.value || saving.value || migrating.value)
+    return;
   fillForm(savedSettings.value);
   saveError.value = "";
   await nextTick();
@@ -365,7 +374,7 @@ let pageActive = false;
 
 function loadSettings(): Promise<void> {
   if (loadRequest) return loadRequest;
-  if (saving.value || dirty.value || credentialsSaving.value)
+  if (saving.value || dirty.value || credentialsSaving.value || migrating.value)
     return Promise.resolve();
   loading.value = true;
   loadError.value = "";
@@ -376,6 +385,7 @@ function loadSettings(): Promise<void> {
       savedSettings.value = settings;
       fillForm(settings);
       saveError.value = "";
+      migrateError.value = "";
     })
     .catch(error => {
       loadError.value = errorText(error);
@@ -395,6 +405,7 @@ async function saveSettings() {
     !queryFormRef.value ||
     loading.value ||
     saving.value ||
+    migrating.value ||
     credentialsSaving.value ||
     !dirty.value
   )
@@ -444,6 +455,7 @@ async function changeCredentials() {
     credentialsSaving.value ||
     loading.value ||
     saving.value ||
+    migrating.value ||
     !credentialsFormRef.value
   )
     return;
@@ -471,6 +483,60 @@ async function changeCredentials() {
     credentialsSaving.value = false;
   }
 }
+
+async function migrateDatabase() {
+  if (
+    migrating.value ||
+    loading.value ||
+    saving.value ||
+    credentialsSaving.value ||
+    !databaseStatus.value?.needs_migration
+  )
+    return;
+  migrating.value = true;
+  migrateError.value = "";
+  try {
+    const versionChanged =
+      databaseStatus.value.current_version !==
+      databaseStatus.value.target_version;
+    await ElMessageBox.confirm(
+      versionChanged
+        ? `将数据库从 v${databaseStatus.value.current_version} 迁移到 v${databaseStatus.value.target_version}，是否继续？`
+        : "将补全当前版本缺失的数据表，是否继续？",
+      "迁移数据库",
+      {
+        type: "warning",
+        confirmButtonText: "开始迁移",
+        cancelButtonText: "取消"
+      }
+    );
+    const result = await api.migrateDatabase();
+    if (savedSettings.value) {
+      savedSettings.value = {
+        ...savedSettings.value,
+        database: {
+          current_version: result.current_version,
+          target_version: result.target_version,
+          needs_migration: result.needs_migration,
+          pending_steps: result.pending_steps
+        }
+      };
+    }
+    ElMessage.success(
+      result.migrated
+        ? `数据库已迁移到 v${result.current_version}`
+        : "数据库已是最新版本"
+    );
+  } catch (error) {
+    if (error !== "cancel" && error !== "close") {
+      migrateError.value = errorText(error);
+      notifyError(error);
+    }
+  } finally {
+    migrating.value = false;
+  }
+}
+
 function activate() {
   if (pageActive) return;
   pageActive = true;
@@ -496,7 +562,7 @@ onBeforeUnmount(() => {
 <template>
   <PanelPage
     title="面板设置"
-    description="配置查询规则、任务并发、验证码服务、FOFA 请求代理与下载域名，管理管理员账号。"
+    description="配置查询规则、任务并发、验证码服务、FOFA 请求代理与下载域名，管理管理员账号及数据库迁移。"
   >
     <template #actions>
       <el-tag
@@ -508,7 +574,7 @@ onBeforeUnmount(() => {
       >
       <el-button
         :loading="loading"
-        :disabled="saving || dirty || credentialsSaving"
+        :disabled="saving || dirty || credentialsSaving || migrating"
         data-testid="settings-refresh"
         @click="loadSettings"
         >重新读取</el-button
@@ -527,6 +593,20 @@ onBeforeUnmount(() => {
       show-icon
       :closable="false"
       data-testid="settings-load-error"
+    />
+
+    <el-alert
+      v-if="databaseStatus?.needs_migration"
+      :title="
+        databaseStatus.current_version !== databaseStatus.target_version
+          ? `当前数据库为 v${databaseStatus.current_version}，可手动迁移到 v${databaseStatus.target_version}`
+          : '检测到数据库缺少扩展数据表，可手动执行迁移'
+      "
+      description="启动时不会自动迁移旧库；请确认无运行中任务后，在右侧“数据库迁移”中点击迁移。"
+      type="warning"
+      show-icon
+      :closable="false"
+      data-testid="settings-database-notice"
     />
 
     <div class="settings-layout">
@@ -567,7 +647,7 @@ onBeforeUnmount(() => {
           :model="form"
           :rules="rules"
           label-position="top"
-          :disabled="loading || saving"
+          :disabled="loading || saving || migrating"
           data-testid="settings-form"
           @submit.prevent="saveSettings"
         >
@@ -770,12 +850,12 @@ onBeforeUnmount(() => {
               type="primary"
               native-type="submit"
               :loading="saving"
-              :disabled="!dirty || loading || credentialsSaving"
+              :disabled="!dirty || loading || credentialsSaving || migrating"
               data-testid="settings-save"
               >保存设置</el-button
             >
             <el-button
-              :disabled="!dirty || saving || loading"
+              :disabled="!dirty || saving || loading || migrating"
               data-testid="settings-reset"
               @click="resetForm"
               >撤销修改</el-button
@@ -817,7 +897,7 @@ onBeforeUnmount(() => {
             :model="credentialsForm"
             :rules="credentialsRules"
             label-position="top"
-            :disabled="credentialsSaving"
+            :disabled="credentialsSaving || migrating"
             @submit.prevent="changeCredentials"
           >
             <el-form-item
@@ -870,12 +950,12 @@ onBeforeUnmount(() => {
                 native-type="submit"
                 type="primary"
                 :loading="credentialsSaving"
-                :disabled="!credentialsDirty || loading || saving"
+                :disabled="!credentialsDirty || loading || saving || migrating"
                 data-testid="credentials-submit"
                 >更新管理员账号</el-button
               >
               <el-button
-                :disabled="!credentialsDirty || credentialsSaving"
+                :disabled="!credentialsDirty || credentialsSaving || migrating"
                 data-testid="credentials-reset"
                 @click="resetCredentials"
                 >撤销修改</el-button
@@ -894,7 +974,7 @@ onBeforeUnmount(() => {
             :model="form"
             :rules="rules"
             label-position="top"
-            :disabled="loading || saving"
+            :disabled="loading || saving || migrating"
             @submit.prevent="saveSettings"
           >
             <el-form-item
@@ -934,18 +1014,87 @@ onBeforeUnmount(() => {
                 type="primary"
                 native-type="submit"
                 :loading="saving"
-                :disabled="!dirty || loading || credentialsSaving"
+                :disabled="!dirty || loading || credentialsSaving || migrating"
                 data-testid="settings-query-save"
                 >保存设置</el-button
               >
               <el-button
-                :disabled="!dirty || saving || loading"
+                :disabled="!dirty || saving || loading || migrating"
                 data-testid="settings-query-reset"
                 @click="resetForm"
                 >撤销修改</el-button
               >
             </div>
           </el-form>
+        </section>
+        <section
+          v-if="databaseStatus"
+          class="panel-card"
+          aria-label="数据库迁移"
+          data-testid="settings-database"
+        >
+          <div class="panel-toolbar">
+            <h2>数据库迁移</h2>
+            <el-tag
+              :type="databaseStatus.needs_migration ? 'warning' : 'success'"
+              effect="plain"
+              data-testid="settings-database-status"
+              >{{
+                databaseStatus.needs_migration ? "待迁移" : "已是最新"
+              }}</el-tag
+            >
+          </div>
+          <dl class="settings-db-meta">
+            <div>
+              <dt>当前版本</dt>
+              <dd data-testid="settings-database-current">
+                v{{ databaseStatus.current_version }}
+              </dd>
+            </div>
+            <div>
+              <dt>目标版本</dt>
+              <dd data-testid="settings-database-target">
+                v{{ databaseStatus.target_version }}
+              </dd>
+            </div>
+          </dl>
+          <el-alert
+            v-if="migrateError"
+            :title="migrateError"
+            type="error"
+            show-icon
+            :closable="false"
+            class="settings-error"
+            data-testid="settings-database-error"
+          />
+          <ul
+            v-if="databaseStatus.pending_steps.length"
+            class="settings-db-steps"
+            data-testid="settings-database-steps"
+          >
+            <li v-for="step in databaseStatus.pending_steps" :key="step.id">
+              <strong>{{ step.title }}</strong>
+              <span>{{ step.description }}</span>
+            </li>
+          </ul>
+          <p v-else class="field-hint settings-effect">
+            当前数据库结构已是最新版本，无需迁移。
+          </p>
+          <div class="settings-save-bar">
+            <el-button
+              type="primary"
+              :loading="migrating"
+              :disabled="
+                !databaseStatus.needs_migration ||
+                loading ||
+                saving ||
+                credentialsSaving
+              "
+              data-testid="settings-database-migrate"
+              @click="migrateDatabase"
+              >迁移数据库</el-button
+            >
+          </div>
         </section>
       </aside>
     </div>
@@ -964,7 +1113,7 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.settings-form-card .panel-toolbar h2 {
+.settings-layout .panel-toolbar h2 {
   margin-bottom: 0;
 }
 
@@ -1006,6 +1155,58 @@ onBeforeUnmount(() => {
 
 .settings-current-admin strong {
   color: var(--el-text-color-primary);
+}
+
+.settings-db-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px;
+  margin: 0 0 16px;
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+}
+
+.settings-db-meta dt {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.settings-db-meta dd {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.settings-db-steps {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 0 0 18px;
+  list-style: none;
+}
+
+.settings-db-steps li {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--el-fill-color-blank);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+}
+
+.settings-db-steps strong {
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+}
+
+.settings-db-steps span {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+  overflow-wrap: anywhere;
 }
 
 @media (width <= 1050px) {

@@ -452,16 +452,16 @@ func (s *Server) importAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"created": created, "matched": updated, "with_session": withSession, "account_ids": ids, "login_account_ids": loginIDs})
 }
 
-func publicSettings(cfg Config) map[string]any {
+func publicSettings(cfg Config, db DatabaseMigrationStatus) map[string]any {
 	origins := cfg.DownloadOrigins
 	if origins == nil {
 		origins = []string{}
 	}
-	return map[string]any{"max_concurrent_tasks": cfg.MaxConcurrentTasks, "captcha_provider": cfg.CaptchaProvider, "captcha_api": cfg.CaptchaAPI, "captcha_configured": cfg.captchaConfigured(), "yescaptcha_key": cfg.YesCaptchaKey, "yescaptcha_configured": cfg.YesCaptchaKey != "", "yescaptcha_endpoint": cfg.YesCaptchaEndpoint, "proxy_url": cfg.ProxyURL, "download_origins": origins, "query_threshold": cfg.QueryThreshold, "max_page_size": cfg.MaxPageSize, "same_origin_only": cfg.SameOriginOnly}
+	return map[string]any{"max_concurrent_tasks": cfg.MaxConcurrentTasks, "captcha_provider": cfg.CaptchaProvider, "captcha_api": cfg.CaptchaAPI, "captcha_configured": cfg.captchaConfigured(), "yescaptcha_key": cfg.YesCaptchaKey, "yescaptcha_configured": cfg.YesCaptchaKey != "", "yescaptcha_endpoint": cfg.YesCaptchaEndpoint, "proxy_url": cfg.ProxyURL, "download_origins": origins, "query_threshold": cfg.QueryThreshold, "max_page_size": cfg.MaxPageSize, "same_origin_only": cfg.SameOriginOnly, "database": db}
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, publicSettings(s.store.Snapshot().Settings))
+	writeJSON(w, 200, publicSettings(s.store.Snapshot().Settings, s.store.DatabaseMigrationStatus()))
 }
 
 func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
@@ -544,7 +544,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		s.jobs.cancelAll()
 	}
 	s.jobs.dispatchQueued()
-	writeJSON(w, 200, publicSettings(saved))
+	writeJSON(w, 200, publicSettings(saved, s.store.DatabaseMigrationStatus()))
 }
 
 func (s *Server) checkTask(a Account, state State) error {

@@ -45,6 +45,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/pool", s.getPool)
 	s.mux.HandleFunc("GET /api/admin/settings", s.getSettings)
 	s.mux.HandleFunc("PATCH /api/admin/settings", s.patchSettings)
+	s.mux.HandleFunc("GET /api/admin/database/migration", s.getDatabaseMigration)
+	s.mux.HandleFunc("POST /api/admin/database/migrate", s.migrateDatabase)
 	s.mux.HandleFunc("GET /api/admin/accounts", s.listAccounts)
 	s.mux.HandleFunc("POST /api/admin/accounts", s.createAccount)
 	s.mux.HandleFunc("POST /api/admin/accounts/import", s.importAccounts)
