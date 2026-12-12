@@ -73,12 +73,13 @@ CREATE TABLE IF NOT EXISTS settings (
  download_origins TEXT NOT NULL, revision TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounts (
- id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
  password TEXT NOT NULL, enabled INTEGER NOT NULL, revision TEXT NOT NULL,
  access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, user_info TEXT NOT NULL,
  login_at TEXT NOT NULL, quota TEXT NOT NULL, last_error TEXT NOT NULL,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_email_unique ON accounts(email COLLATE NOCASE) WHERE email<>'';
 CREATE TABLE IF NOT EXISTS downloads (
  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
  name TEXT NOT NULL, signature TEXT NOT NULL, task_id TEXT NOT NULL,
@@ -102,7 +103,21 @@ CREATE TABLE IF NOT EXISTS search_results (
  result_json TEXT NOT NULL, created_at TEXT NOT NULL
 );`
 
-const schemaVersion = 3
+const migrateV3ToV4 = `
+CREATE TABLE accounts_v4 (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
+ password TEXT NOT NULL, enabled INTEGER NOT NULL, revision TEXT NOT NULL,
+ access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, user_info TEXT NOT NULL,
+ login_at TEXT NOT NULL, quota TEXT NOT NULL, last_error TEXT NOT NULL,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+INSERT INTO accounts_v4 SELECT id,name,email,password,enabled,revision,access_token,refresh_token,user_info,login_at,quota,last_error,created_at,updated_at FROM accounts;
+DROP TABLE accounts;
+ALTER TABLE accounts_v4 RENAME TO accounts;
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_email_unique ON accounts(email COLLATE NOCASE) WHERE email<>'';
+PRAGMA user_version=4;`
+
+const schemaVersion = 4
 
 func initializeStore(db *sql.DB) error {
 	tx, err := db.Begin()
@@ -114,16 +129,21 @@ func initializeStore(db *sql.DB) error {
 	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != schemaVersion {
-		return fmt.Errorf("database schema %d is not supported; remove the disposable development data directory and restart", version)
-	}
-	if version == 0 {
+	switch version {
+	case 0:
 		if _, err = tx.Exec(schema + authSchema); err != nil {
 			return fmt.Errorf("create SQLite schema: %w", err)
 		}
-		if _, err = tx.Exec("PRAGMA user_version=3"); err != nil {
+		if _, err = tx.Exec("PRAGMA user_version=4"); err != nil {
 			return err
 		}
+	case 3:
+		if _, err = tx.Exec(migrateV3ToV4); err != nil {
+			return fmt.Errorf("migrate SQLite schema to v4: %w", err)
+		}
+	case schemaVersion:
+	default:
+		return fmt.Errorf("database schema %d is not supported; remove the disposable development data directory and restart", version)
 	}
 	// The optional provider settings have their own singleton row. Adding this
 	// feature does not rewrite existing account, session, token or result tables.
@@ -197,13 +217,25 @@ func OpenStore(dir string) (*Store, error) {
 	}()
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	for _, query := range []string{"PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL"} {
+	for _, query := range []string{"PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=OFF", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL"} {
 		if _, err = db.Exec(query); err != nil {
 			return nil, fmt.Errorf("initialize SQLite: %w", err)
 		}
 	}
 	if err = initializeStore(db); err != nil {
 		return nil, err
+	}
+	if _, err = db.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		return nil, fmt.Errorf("enable foreign keys: %w", err)
+	}
+	fkRows, err := db.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		return nil, fmt.Errorf("check foreign keys: %w", err)
+	}
+	hasFKError := fkRows.Next()
+	fkRows.Close()
+	if hasFKError {
+		return nil, fmt.Errorf("SQLite foreign key integrity check failed")
 	}
 	s := &Store{dir: dir, db: db, lock: lock}
 	if err = s.load(); err != nil {

@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import {
   api,
   ApiError,
+  type AccountLoginInput,
   type Job,
   type SearchRequest,
   type JobAccepted,
@@ -210,10 +211,10 @@ export const useTaskStore = defineStore("fofa-tasks", () => {
   async function startAccount(
     kind: "login" | "quota",
     accountId: string,
-    token?: string
+    input?: string | AccountLoginInput
   ) {
     const runEpoch = epoch;
-    const accepted = await api.startAccountJob(accountId, kind, token);
+    const accepted = await api.startAccountJob(accountId, kind, input);
     assertCurrent(runEpoch);
     return accept(accepted);
   }

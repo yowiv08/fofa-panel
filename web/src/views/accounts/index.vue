@@ -22,6 +22,8 @@ import {
   api,
   type Account,
   type AccountCreate,
+  type AccountImportResult,
+  type AccountLoginInput,
   type AccountPatch,
   type Download,
   type Job
@@ -72,11 +74,53 @@ const batchPage = ref(1);
 
 const hasSession = (account: Account) =>
   Boolean(account.access_token && account.refresh_token);
+const canPasswordLogin = (account?: Account | null) =>
+  Boolean(account?.email && account?.password);
+const accountLabel = (account?: Account | null) =>
+  account?.name || account?.email || account?.id || "";
+const accountSelectLabel = (account: Account) =>
+  account.email || account.name || account.id;
 const sessionAllowed = (account: Account) =>
   account.enabled || account.quota_disabled;
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "操作失败，请稍后重试";
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
+const invalidSessionToken = (value: string) =>
+  !value || byteLength(value) > 8192 || /[\s\0-\x1f\x7f]/.test(value);
+
+function parseTokenText(raw: string): {
+  email?: string;
+  password?: string;
+  access_token: string;
+  refresh_token: string;
+} | null {
+  const line = raw.trim();
+  if (!line.includes("---")) return null;
+  const parts = line.split("---");
+  if (parts.length >= 4) {
+    const email = parts[0].trim();
+    const password = parts.slice(1, -2).join("---").trim();
+    const access = parts[parts.length - 2].trim();
+    const refresh = parts[parts.length - 1].trim();
+    if (access && refresh) {
+      return {
+        email: email || undefined,
+        password: password || undefined,
+        access_token: access,
+        refresh_token: refresh
+      };
+    }
+    return null;
+  }
+  if (parts.length === 2) {
+    const left = parts[0].trim();
+    const right = parts[1].trim();
+    if (left && right && !left.includes("@")) {
+      return { access_token: left, refresh_token: right };
+    }
+  }
+  return null;
+}
 const filteredAccounts = computed(() => {
   const query = keyword.value.trim().toLocaleLowerCase();
   return accounts.value.filter(
@@ -162,7 +206,8 @@ const pageBatchJobs = computed(() =>
   batchJobs.value.slice((batchPage.value - 1) * 10, batchPage.value * 10)
 );
 const accountNames = computed(
-  () => new Map(accounts.value.map(account => [account.id, account.email]))
+  () =>
+    new Map(accounts.value.map(account => [account.id, accountLabel(account)]))
 );
 const batchBlocked = computed(
   () =>
@@ -176,7 +221,9 @@ const batchBlocked = computed(
 
 function canBatchLogin(account: Account) {
   return (
-    sessionAllowed(account) && !!account.password && !accountBusy(account.id)
+    sessionAllowed(account) &&
+    canPasswordLogin(account) &&
+    !accountBusy(account.id)
   );
 }
 function selectPage(value: boolean) {
@@ -385,13 +432,20 @@ watch(
 
 const importOpen = ref(false);
 const importText = ref("");
+const importPlaceholder = [
+  "邮箱---密码",
+  "邮箱\t密码",
+  "账号---密码---Access token---Refresh token",
+  "Access token---Refresh token"
+].join("\n");
 const importing = ref(false);
 const importError = ref("");
-const importResult = ref<{
-  created: number;
-  matched: number;
-  account_ids: string[];
-} | null>(null);
+const importResult = ref<AccountImportResult | null>(null);
+const importLoginIDs = computed(() =>
+  importResult.value
+    ? (importResult.value.login_account_ids ?? importResult.value.account_ids)
+    : []
+);
 const importBlocked = computed(
   () =>
     restoring.value ||
@@ -430,7 +484,9 @@ async function importAccounts() {
     importResult.value = result;
     importText.value = "";
     ElMessage.success(
-      `导入完成：新增 ${result.created} 个，匹配已有 ${result.matched} 个`
+      result.with_session
+        ? `导入完成：新增 ${result.created} 个，匹配已有 ${result.matched} 个，已带令牌 ${result.with_session} 个`
+        : `导入完成：新增 ${result.created} 个，匹配已有 ${result.matched} 个`
     );
     await refreshPage(true);
   } catch (error) {
@@ -497,7 +553,7 @@ function clearSession(account: Account) {
     "clear",
     async () => {
       await ElMessageBox.confirm(
-        `清除「${account.name || account.email}」保存的登录令牌、用户信息和额度？之后需要重新登录。`,
+        `清除「${accountLabel(account)}」保存的登录令牌、用户信息和额度？之后需要重新登录。`,
         "清除会话",
         {
           type: "warning",
@@ -518,7 +574,9 @@ function deleteAccount(account: Account) {
     "delete",
     async () => {
       await ElMessageBox.confirm(
-        `删除「${account.name || account.email}」（${account.email}）及其保存的凭据和下载记录？此操作无法撤销。`,
+        account.email
+          ? `删除「${accountLabel(account)}」（${account.email}）及其保存的凭据和下载记录？此操作无法撤销。`
+          : `删除「${accountLabel(account)}」及其保存的凭据和下载记录？此操作无法撤销。`,
         "删除账号",
         {
           type: "warning",
@@ -544,7 +602,28 @@ const editorSaving = ref(false);
 const editorError = ref("");
 const editingAccount = ref<Account | null>(null);
 const editorRef = ref<FormInstance>();
-const editor = reactive({ name: "", email: "", password: "", enabled: true });
+const editor = reactive({
+  name: "",
+  email: "",
+  password: "",
+  access_token: "",
+  refresh_token: "",
+  enabled: true
+});
+const editorHasTokens = computed(() =>
+  Boolean(editor.access_token.trim() && editor.refresh_token.trim())
+);
+const editorEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function handleEditorTokenInput(value: string) {
+  const parsed = parseTokenText(value);
+  if (!parsed) return;
+  editor.access_token = parsed.access_token;
+  editor.refresh_token = parsed.refresh_token;
+  if (parsed.email && !editor.email.trim()) editor.email = parsed.email;
+  if (parsed.password && !editor.password) editor.password = parsed.password;
+}
+
 const editorRules: FormRules = {
   name: [
     {
@@ -559,26 +638,89 @@ const editorRules: FormRules = {
   ],
   email: [
     {
-      required: true,
-      whitespace: true,
-      message: "请输入 FOFA 登录邮箱",
+      validator: (_rule, value: string, callback) => {
+        const trimmed = value.trim();
+        const needEmail =
+          Boolean(editor.password) ||
+          (!editorHasTokens.value &&
+            (!editingAccount.value || Boolean(editingAccount.value.email)));
+        if (!trimmed) {
+          callback(needEmail ? new Error("请输入 FOFA 登录邮箱") : undefined);
+          return;
+        }
+        callback(
+          !editorEmailPattern.test(trimmed) || byteLength(trimmed) > 254
+            ? new Error("请输入有效的邮箱地址")
+            : undefined
+        );
+      },
       trigger: "blur"
-    },
-    {
-      type: "email",
-      message: "请输入有效的邮箱地址",
-      trigger: "blur",
-      transform: value => value.trim()
     }
   ],
   password: [
     {
-      validator: (_rule, value: string, callback) =>
+      validator: (_rule, value: string, callback) => {
+        const needPassword =
+          !editorHasTokens.value &&
+          (!editingAccount.value || Boolean(editingAccount.value.password));
+        if (!value) {
+          callback(needPassword ? new Error("请输入密码") : undefined);
+          return;
+        }
         callback(
-          !value || byteLength(value) > 4096 || /[\0\r\n]/.test(value)
-            ? new Error("密码必填，最多 4096 字节，不能包含换行符")
+          byteLength(value) > 4096 || /[\0\r\n]/.test(value)
+            ? new Error("密码最多 4096 字节，不能包含换行符")
             : undefined
-        ),
+        );
+      },
+      trigger: "blur"
+    }
+  ],
+  access_token: [
+    {
+      validator: (_rule, value: string, callback) => {
+        const access = value.trim();
+        const refresh = editor.refresh_token.trim();
+        if (!access && !refresh) {
+          callback();
+          return;
+        }
+        if (!access || !refresh) {
+          callback(
+            new Error("Access token 和 Refresh token 须同时填写或同时留空")
+          );
+          return;
+        }
+        callback(
+          invalidSessionToken(access)
+            ? new Error("Access token 格式无效，不能包含空白或控制字符")
+            : undefined
+        );
+      },
+      trigger: "blur"
+    }
+  ],
+  refresh_token: [
+    {
+      validator: (_rule, value: string, callback) => {
+        const access = editor.access_token.trim();
+        const refresh = value.trim();
+        if (!access && !refresh) {
+          callback();
+          return;
+        }
+        if (!access || !refresh) {
+          callback(
+            new Error("Access token 和 Refresh token 须同时填写或同时留空")
+          );
+          return;
+        }
+        callback(
+          invalidSessionToken(refresh)
+            ? new Error("Refresh token 格式无效，不能包含空白或控制字符")
+            : undefined
+        );
+      },
       trigger: "blur"
     }
   ]
@@ -591,6 +733,8 @@ async function showEditor(account?: Account) {
     name: account?.name || "",
     email: account?.email || "",
     password: account?.password || "",
+    access_token: account?.access_token || "",
+    refresh_token: account?.refresh_token || "",
     enabled: account?.enabled ?? true
   });
   editorError.value = "";
@@ -614,6 +758,8 @@ async function saveAccount() {
       name: editor.name.trim(),
       email: editor.email.trim(),
       password: editor.password,
+      access_token: editor.access_token.trim(),
+      refresh_token: editor.refresh_token.trim(),
       enabled: editor.enabled
     };
     let saved: Account;
@@ -623,6 +769,13 @@ async function saveAccount() {
       if (input.name !== original.name) patch.name = input.name;
       if (input.email !== original.email) patch.email = input.email;
       if (input.password !== original.password) patch.password = input.password;
+      if (
+        input.access_token !== original.access_token ||
+        input.refresh_token !== original.refresh_token
+      ) {
+        patch.access_token = input.access_token;
+        patch.refresh_token = input.refresh_token;
+      }
       if (input.enabled !== original.enabled) patch.enabled = input.enabled;
       if (!Object.keys(patch).length) {
         editorOpen.value = false;
@@ -647,14 +800,27 @@ async function saveAccount() {
 
 const loginOpen = ref(false);
 const loginAccount = ref<Account | null>(null);
+const loginMode = ref<"password" | "token">("password");
 const loginToken = ref("");
+const loginAccessToken = ref("");
+const loginRefreshToken = ref("");
 const loginSubmitting = ref(false);
 const loginError = ref("");
+
+function handleLoginTokenInput(value: string) {
+  const parsed = parseTokenText(value);
+  if (!parsed) return;
+  loginAccessToken.value = parsed.access_token;
+  loginRefreshToken.value = parsed.refresh_token;
+}
 
 function showLogin(account: Account) {
   if (accountBusy(account.id) || !sessionAllowed(account)) return;
   loginAccount.value = account;
+  loginMode.value = canPasswordLogin(account) ? "password" : "token";
   loginToken.value = "";
+  loginAccessToken.value = "";
+  loginRefreshToken.value = "";
   loginError.value = "";
   loginOpen.value = true;
 }
@@ -662,13 +828,13 @@ function showLogin(account: Account) {
 async function startAccountJob(
   kind: "login" | "quota",
   account: Account,
-  token?: string
+  input?: string | AccountLoginInput
 ) {
   if (accountBusy(account.id) || !sessionAllowed(account)) return false;
   pending[account.id] = kind;
   actionError.value = "";
   try {
-    const job = await tasks.startAccount(kind, account.id, token);
+    const job = await tasks.startAccount(kind, account.id, input);
     focusedJobId.value = job.id;
     ElMessage.success(`${kindNames[kind]}任务已提交`);
     if (terminal(job)) await refreshPage(true);
@@ -689,6 +855,32 @@ async function submitLogin() {
   );
   if (!account || !sessionAllowed(account) || accountBusy(account.id)) {
     loginError.value = "账号不可用或正在执行操作，请刷新列表后重试。";
+    return;
+  }
+  if (loginMode.value === "token") {
+    const access = loginAccessToken.value.trim();
+    const refresh = loginRefreshToken.value.trim();
+    if (invalidSessionToken(access) || invalidSessionToken(refresh)) {
+      loginError.value = "请填写有效的 Access token 和 Refresh token。";
+      return;
+    }
+    loginSubmitting.value = true;
+    loginError.value = "";
+    try {
+      if (
+        await startAccountJob("login", account, {
+          access_token: access,
+          refresh_token: refresh
+        })
+      ) {
+        loginOpen.value = false;
+      } else {
+        loginError.value =
+          actionError.value || "账号正在执行操作，请稍后重试。";
+      }
+    } finally {
+      loginSubmitting.value = false;
+    }
     return;
   }
   const token = loginToken.value.trim();
@@ -1007,8 +1199,9 @@ function downloadHref(link?: string) {
     >
       <div class="panel-toolbar">
         <strong>{{
-          accounts.find(account => account.id === focusedJob.account_id)
-            ?.email || focusedJob.account_id
+          accountLabel(
+            accounts.find(account => account.id === focusedJob.account_id)
+          ) || focusedJob.account_id
         }}</strong>
         <router-link to="/tasks" class="accounts-link"
           >查看全部任务</router-link
@@ -1139,7 +1332,7 @@ function downloadHref(link?: string) {
               <el-checkbox
                 :model-value="selectedIDs.has(row.id)"
                 :disabled="batchSubmitting"
-                :aria-label="`选择 ${row.email}`"
+                :aria-label="`选择 ${accountSelectLabel(row)}`"
                 @change="
                   value =>
                     value ? selectedIDs.add(row.id) : selectedIDs.delete(row.id)
@@ -1153,9 +1346,9 @@ function downloadHref(link?: string) {
                 class="account-name"
                 :data-testid="`account-detail-${row.id}`"
                 @click="showDetail(row)"
-                >{{ row.name || row.email }}</el-button
+                >{{ accountLabel(row) }}</el-button
               >
-              <div class="cell-secondary">{{ row.email }}</div>
+              <div class="cell-secondary">{{ row.email || "令牌账号" }}</div>
               <div v-if="row.last_error" class="account-error">
                 {{ row.last_error }}
               </div>
@@ -1165,7 +1358,7 @@ function downloadHref(link?: string) {
                 :model-value="row.enabled"
                 :loading="pending[row.id] === 'enabled'"
                 :disabled="accountBusy(row.id)"
-                :aria-label="`启用账号 ${row.email}`"
+                :aria-label="`启用账号 ${accountSelectLabel(row)}`"
                 :data-testid="`account-enabled-${row.id}`"
                 @change="value => setEnabled(row, Boolean(value))"
               />
@@ -1192,7 +1385,7 @@ function downloadHref(link?: string) {
               <template v-if="latestJobs[row.id]">
                 <el-button
                   text
-                  :aria-label="`查看 ${row.email} 的最近任务`"
+                  :aria-label="`查看 ${accountSelectLabel(row)} 的最近任务`"
                   @click="showDetail(row)"
                   ><JobStatus :status="latestJobs[row.id].status"
                 /></el-button>
@@ -1208,9 +1401,7 @@ function downloadHref(link?: string) {
                   link
                   type="primary"
                   :data-testid="`account-login-${row.id}`"
-                  :disabled="
-                    accountBusy(row.id) || !sessionAllowed(row) || !row.password
-                  "
+                  :disabled="accountBusy(row.id) || !sessionAllowed(row)"
                   @click="showLogin(row)"
                   >登录</el-button
                 >
@@ -1241,7 +1432,7 @@ function downloadHref(link?: string) {
                   <el-button
                     link
                     :disabled="accountBusy(row.id)"
-                    :aria-label="`${row.email} 的更多操作`"
+                    :aria-label="`${accountSelectLabel(row)} 的更多操作`"
                     :data-testid="`account-more-${row.id}`"
                     >更多</el-button
                   >
@@ -1331,7 +1522,7 @@ function downloadHref(link?: string) {
           ><el-input
             id="account-name"
             v-model="editor.name"
-            placeholder="可选，留空使用邮箱"
+            placeholder="可选，留空自动使用邮箱或令牌账号名"
             maxlength="128"
             data-testid="account-name"
         /></el-form-item>
@@ -1342,6 +1533,7 @@ function downloadHref(link?: string) {
             type="text"
             inputmode="email"
             autocomplete="off"
+            placeholder="使用令牌导入时可留空"
             maxlength="254"
             data-testid="account-email"
         /></el-form-item>
@@ -1351,8 +1543,38 @@ function downloadHref(link?: string) {
             v-model="editor.password"
             type="text"
             autocomplete="off"
+            placeholder="使用令牌导入时可留空"
             maxlength="4096"
             data-testid="account-password"
+        /></el-form-item>
+        <el-form-item
+          label="Access token（可选）"
+          prop="access_token"
+          for="account-access-token-input"
+          ><el-input
+            id="account-access-token-input"
+            v-model="editor.access_token"
+            type="textarea"
+            :rows="2"
+            autocomplete="off"
+            maxlength="8192"
+            placeholder="可直接粘贴 Access token---Refresh token 或 账号---密码---Access token---Refresh token"
+            data-testid="account-access-token-input"
+            @input="handleEditorTokenInput"
+        /></el-form-item>
+        <el-form-item
+          label="Refresh token（可选）"
+          prop="refresh_token"
+          for="account-refresh-token-input"
+          ><el-input
+            id="account-refresh-token-input"
+            v-model="editor.refresh_token"
+            type="textarea"
+            :rows="2"
+            autocomplete="off"
+            maxlength="8192"
+            placeholder="与 Access token 同时填写"
+            data-testid="account-refresh-token-input"
         /></el-form-item>
         <el-form-item label="启用账号" for="account-form-enabled"
           ><el-switch
@@ -1361,8 +1583,12 @@ function downloadHref(link?: string) {
             aria-label="启用账号"
             data-testid="account-form-enabled"
         /></el-form-item>
-        <p v-if="editingAccount" class="field-hint">
-          修改邮箱或密码会重置保存的会话、额度和下载记录，之后需要重新登录。
+        <p class="field-hint">
+          {{
+            editingAccount
+              ? "修改邮箱或密码且未填写新令牌时，会重置保存的会话、额度和下载记录。"
+              : "填写 Access token 和 Refresh token 后无需邮箱和密码，保存即可直接使用。"
+          }}
         </p>
         <div class="dialog-actions">
           <el-button :disabled="editorSaving" @click="editorOpen = false"
@@ -1399,8 +1625,11 @@ function downloadHref(link?: string) {
       />
       <el-alert
         v-if="importResult"
-        :title="`导入完成：新增 ${importResult.created} 个，匹配已有 ${importResult.matched} 个`"
-        description="匹配数表示已存在的邮箱数量。"
+        :title="
+          importResult.with_session
+            ? `导入完成：新增 ${importResult.created} 个，匹配已有 ${importResult.matched} 个，已带令牌 ${importResult.with_session} 个`
+            : `导入完成：新增 ${importResult.created} 个，匹配已有 ${importResult.matched} 个`
+        "
         type="success"
         show-icon
         :closable="false"
@@ -1418,12 +1647,13 @@ function downloadHref(link?: string) {
             type="textarea"
             :rows="9"
             :disabled="importing"
-            placeholder="邮箱---密码，或使用 Tab 分隔邮箱和密码"
+            :placeholder="importPlaceholder"
             data-testid="accounts-import-text"
           />
           <p class="field-hint">
-            支持“邮箱---密码”或“邮箱 Tab
-            密码”。已有邮箱会匹配原账号；密码变化时会重置该账号的会话、额度和下载记录。
+            支持 邮箱---密码、邮箱 Tab 密码、账号---密码---Access
+            token---Refresh token 和 Access token---Refresh
+            token。带令牌导入后可直接搜索或刷新额度，无需重新登录。
           </p>
         </el-form-item>
         <p v-if="importBlocked && !importing" class="field-hint">
@@ -1431,11 +1661,11 @@ function downloadHref(link?: string) {
         </p>
         <div class="dialog-actions">
           <el-button
-            v-if="importResult?.account_ids.length"
+            v-if="importLoginIDs.length"
             type="success"
             :disabled="batchBlocked || importing"
             data-testid="accounts-import-login"
-            @click="showBatch(importResult.account_ids)"
+            @click="showBatch(importLoginIDs)"
             >登录本次导入</el-button
           >
           <el-button :disabled="importing" @click="importOpen = false">{{
@@ -1504,9 +1734,13 @@ function downloadHref(link?: string) {
       :close-on-press-escape="!loginSubmitting"
       :show-close="!loginSubmitting"
       data-testid="account-login-dialog"
-      @closed="loginToken = ''"
+      @closed="
+        loginToken = '';
+        loginAccessToken = '';
+        loginRefreshToken = '';
+      "
     >
-      <p class="login-identity">{{ loginAccount?.email }}</p>
+      <p class="login-identity">{{ accountLabel(loginAccount) }}</p>
       <el-alert
         v-if="loginError"
         :title="loginError"
@@ -1517,24 +1751,66 @@ function downloadHref(link?: string) {
         data-testid="account-login-error"
       />
       <el-form label-position="top" @submit.prevent="submitLogin">
-        <el-form-item
-          label="本次 Turnstile 验证码 token（可选）"
-          for="account-login-token"
-        >
-          <el-input
-            id="account-login-token"
-            v-model="loginToken"
-            type="textarea"
-            :rows="4"
+        <el-form-item v-if="canPasswordLogin(loginAccount)" label="登录方式">
+          <el-radio-group
+            v-model="loginMode"
             :disabled="loginSubmitting"
-            maxlength="16384"
-            placeholder="留空使用设置中的验证码服务"
-            data-testid="account-login-token"
-          />
-          <p class="field-hint">
-            留空使用已配置的验证码服务；手动填写时，每次登录使用新的 Token。
-          </p>
+            data-testid="account-login-mode"
+          >
+            <el-radio-button value="password">账号密码登录</el-radio-button>
+            <el-radio-button value="token">令牌登录</el-radio-button>
+          </el-radio-group>
         </el-form-item>
+        <template v-if="loginMode === 'password'">
+          <el-form-item
+            label="本次 Turnstile 验证码 token（可选）"
+            for="account-login-token"
+          >
+            <el-input
+              id="account-login-token"
+              v-model="loginToken"
+              type="textarea"
+              :rows="4"
+              :disabled="loginSubmitting"
+              maxlength="16384"
+              placeholder="留空使用设置中的验证码服务"
+              data-testid="account-login-token"
+            />
+            <p class="field-hint">
+              留空使用已配置的验证码服务；手动填写时，每次登录使用新的 Token。
+            </p>
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="Access token" for="account-login-access-token">
+            <el-input
+              id="account-login-access-token"
+              v-model="loginAccessToken"
+              type="textarea"
+              :rows="3"
+              :disabled="loginSubmitting"
+              maxlength="8192"
+              placeholder="可直接粘贴 Access token---Refresh token 或 账号---密码---Access token---Refresh token"
+              data-testid="account-login-access-token"
+              @input="handleLoginTokenInput"
+            />
+          </el-form-item>
+          <el-form-item label="Refresh token" for="account-login-refresh-token">
+            <el-input
+              id="account-login-refresh-token"
+              v-model="loginRefreshToken"
+              type="textarea"
+              :rows="3"
+              :disabled="loginSubmitting"
+              maxlength="8192"
+              placeholder="输入 Refresh token"
+              data-testid="account-login-refresh-token"
+            />
+            <p class="field-hint">
+              提交后会校验令牌并读取最新额度，无需过验证码。
+            </p>
+          </el-form-item>
+        </template>
         <div class="dialog-actions">
           <el-button :disabled="loginSubmitting" @click="loginOpen = false"
             >取消</el-button
@@ -1544,7 +1820,9 @@ function downloadHref(link?: string) {
             :loading="loginSubmitting"
             :disabled="!!loginAccount && accountBusy(loginAccount.id)"
             data-testid="account-login-submit"
-            >提交登录任务</el-button
+            >{{
+              loginMode === "token" ? "验证并保存令牌" : "提交登录任务"
+            }}</el-button
           >
         </div>
       </el-form>
@@ -1552,7 +1830,7 @@ function downloadHref(link?: string) {
 
     <el-drawer
       v-model="drawerOpen"
-      :title="detail ? `账号详情 · ${detail.name || detail.email}` : '账号详情'"
+      :title="detail ? `账号详情 · ${accountLabel(detail)}` : '账号详情'"
       size="min(820px, 100vw)"
       data-testid="account-detail-drawer"
     >
@@ -1608,7 +1886,7 @@ function downloadHref(link?: string) {
                 detail.name
               }}</el-descriptions-item>
               <el-descriptions-item label="邮箱">{{
-                detail.email
+                detail.email || "—"
               }}</el-descriptions-item>
               <el-descriptions-item label="最近登录">{{
                 dateText(detail.login_at)
@@ -1642,11 +1920,7 @@ function downloadHref(link?: string) {
             <div class="inline-items detail-hint">
               <el-button
                 type="primary"
-                :disabled="
-                  accountBusy(detail.id) ||
-                  !sessionAllowed(detail) ||
-                  !detail.password
-                "
+                :disabled="accountBusy(detail.id) || !sessionAllowed(detail)"
                 @click="showLogin(detail)"
                 >登录账号</el-button
               >

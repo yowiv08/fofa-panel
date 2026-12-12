@@ -10,6 +10,8 @@ import {
 import type {
   Account,
   AccountCreate,
+  AccountImportResult,
+  AccountLoginInput,
   AccountPatch,
   APIToken,
   APITokenCreate,
@@ -194,11 +196,7 @@ export const api = {
   clearSession: (id: string) =>
     request<Account>("DELETE", `/accounts/${id}/session`),
   importAccounts: (text: string) =>
-    request<{ created: number; matched: number; account_ids: string[] }>(
-      "POST",
-      "/accounts/import",
-      { text }
-    ),
+    request<AccountImportResult>("POST", "/accounts/import", { text }),
   batchLogin: (body: BatchLoginInput, key: string) =>
     request<BatchLoginAccepted>("POST", "/accounts/batch-login", body, {
       headers: { "Idempotency-Key": key }
@@ -208,11 +206,19 @@ export const api = {
   settings: () => request<Settings>("GET", "/settings"),
   patchSettings: (body: SettingsPatch) =>
     request<Settings>("PATCH", "/settings", body),
-  startAccountJob: (id: string, kind: "login" | "quota", token?: string) =>
+  startAccountJob: (
+    id: string,
+    kind: "login" | "quota",
+    input?: string | AccountLoginInput
+  ) =>
     request<JobAccepted>(
       "POST",
       `/accounts/${id}/${kind}`,
-      token ? { turnstile_token: token } : {}
+      typeof input === "string"
+        ? input
+          ? { turnstile_token: input }
+          : {}
+        : input || {}
     ),
   search: (body: SearchRequest, key: string) =>
     request<JobAccepted>("POST", "/search", body, {

@@ -215,10 +215,7 @@ func (s *Server) searchAttempt(ctx context.Context, request SearchRequest, a Acc
 func (s *Server) accountHooks(a Account, state State) Hooks {
 	return Hooks{
 		SaveQuota: func(q Quota, profile map[string]any) error {
-			return s.store.UpdateAccount(a.ID, a.Revision, state.SettingsRevision, func(current *Account) error {
-				current.Quota, current.Session.UserInfo, current.LastError = &q, profile, ""
-				return nil
-			})
+			return s.saveAccountQuota(a, state, q, profile, nil)
 		},
 		SaveDownload: func(record DownloadRecord) error {
 			return s.store.UpdateAccount(a.ID, a.Revision, state.SettingsRevision, func(current *Account) error {

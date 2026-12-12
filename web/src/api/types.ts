@@ -94,11 +94,27 @@ export interface Account {
 
 export interface AccountCreate {
   name?: string;
-  email: string;
-  password: string;
+  email?: string;
+  password?: string;
+  access_token?: string;
+  refresh_token?: string;
   enabled?: boolean;
 }
 export type AccountPatch = Partial<AccountCreate>;
+
+export interface AccountImportResult {
+  created: number;
+  matched: number;
+  with_session?: number;
+  account_ids: string[];
+  login_account_ids?: string[];
+}
+
+export interface AccountLoginInput {
+  turnstile_token?: string;
+  access_token?: string;
+  refresh_token?: string;
+}
 
 export interface CaptchaAPIConfig {
   url: string;

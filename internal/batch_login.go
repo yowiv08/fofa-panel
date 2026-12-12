@@ -134,8 +134,8 @@ func (s *Server) submitLoginBatch(input batchLoginInput, idempotency string) (*l
 			reason = "账号已停用"
 		case input.OnlyMissing && a.Session.AccessToken != "" && a.Session.RefreshToken != "":
 			reason = "账号已登录"
-		case a.Password == "":
-			reason = "账号未填写密码"
+		case a.Email == "" || a.Password == "":
+			reason = "账号未填写邮箱或密码"
 		}
 		if reason != "" {
 			batch.Skipped = append(batch.Skipped, batchLoginSkip{AccountID: id, Reason: reason})

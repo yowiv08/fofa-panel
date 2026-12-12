@@ -476,10 +476,12 @@ const tableColumns = computed<Column[]>(() => {
                   v-for="account in accounts"
                   :key="account.id"
                   :value="account.id"
-                  :label="account.name || account.email"
+                  :label="account.name || account.email || account.id"
                   :disabled="!account.enabled"
                   ><div class="account-option">
-                    <span>{{ account.name || account.email }}</span
+                    <span>{{
+                      account.name || account.email || account.id
+                    }}</span
                     ><small>{{
                       !account.enabled
                         ? "已停用"

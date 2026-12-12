@@ -582,7 +582,11 @@ onBeforeUnmount(() => {
             <el-option
               v-for="account in accounts"
               :key="account.id"
-              :label="`${account.name || account.id} · ${account.email}`"
+              :label="
+                account.email
+                  ? `${account.name || account.id} · ${account.email}`
+                  : account.name || account.id
+              "
               :value="account.id"
             />
           </el-select>
@@ -658,7 +662,11 @@ onBeforeUnmount(() => {
             <template #account="{ row }">
               <span>{{ accountName(row.account_id) }}</span>
               <div class="cell-secondary">
-                {{ accountMap.get(row.account_id)?.email || row.account_id }}
+                {{
+                  accountMap.get(row.account_id)?.email ||
+                  accountMap.get(row.account_id)?.name ||
+                  row.account_id
+                }}
               </div>
             </template>
             <template #status="{ row }">
