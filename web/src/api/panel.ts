@@ -1,4 +1,5 @@
 import axios, { type AxiosRequestConfig } from "axios";
+import { downloadBlob } from "@/utils/download";
 import {
   clearSession,
   getSession,
@@ -245,12 +246,5 @@ export async function downloadExport(id: string, format: "csv" | "json") {
     responseType: "blob",
     timeout: 60000
   });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `fofa_${id}.${format}`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(blob, `fofa_${id}.${format}`);
 }

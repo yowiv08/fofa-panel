@@ -39,6 +39,7 @@ import JobProgress from "@/components/JobProgress.vue";
 import JobStatus from "@/components/JobStatus.vue";
 import ValueViewer from "@/components/ValueViewer.vue";
 import { PureTableBar } from "@/components/RePureTableBar";
+import AccountExport from "./AccountExport.vue";
 
 defineOptions({ name: "Accounts" });
 
@@ -116,21 +117,24 @@ const latestJobs = computed(() => {
   return result;
 });
 const focusedJob = computed(() => tasks.jobs[focusedJobId.value]);
-const loginCandidates = computed(() =>
-  filteredAccounts.value.filter(canBatchLogin)
-);
 const missingCandidates = computed(() =>
-  loginCandidates.value.filter(account => !hasSession(account))
-);
-const selectedAccounts = computed(() =>
-  accounts.value.filter(
-    account => selectedIDs.has(account.id) && canBatchLogin(account)
+  filteredAccounts.value.filter(
+    account => !hasSession(account) && canBatchLogin(account)
   )
 );
-const pageCandidates = computed(() => pageAccounts.value.filter(canBatchLogin));
+const selectedAccounts = computed(() =>
+  accounts.value.filter(account => selectedIDs.has(account.id))
+);
+const selectedLoginAccounts = computed(() =>
+  selectedAccounts.value.filter(canBatchLogin)
+);
+const batchCandidates = computed(() =>
+  selectedAccounts.value.length
+    ? selectedLoginAccounts.value
+    : missingCandidates.value
+);
 const pageSelectedCount = computed(
-  () =>
-    pageCandidates.value.filter(account => selectedIDs.has(account.id)).length
+  () => pageAccounts.value.filter(account => selectedIDs.has(account.id)).length
 );
 const batchJobs = computed(() =>
   (tasks.loginBatch?.job_ids || [])
@@ -176,21 +180,16 @@ function canBatchLogin(account: Account) {
   );
 }
 function selectPage(value: boolean) {
-  pageCandidates.value.forEach(account =>
+  pageAccounts.value.forEach(account =>
     value ? selectedIDs.add(account.id) : selectedIDs.delete(account.id)
   );
 }
 function selectFiltered() {
-  loginCandidates.value.forEach(account => selectedIDs.add(account.id));
+  filteredAccounts.value.forEach(account => selectedIDs.add(account.id));
 }
 function showBatch(ids?: string[], onlyMissing = true) {
   if (batchBlocked.value) return;
-  batchTargets.value =
-    ids ||
-    (selectedAccounts.value.length
-      ? selectedAccounts.value
-      : missingCandidates.value
-    ).map(account => account.id);
+  batchTargets.value = ids || batchCandidates.value.map(account => account.id);
   if (!batchTargets.value.length) {
     ElMessage.info("没有可登录的账号");
     return;
@@ -320,12 +319,7 @@ function loadAccounts(afterChange = false): Promise<void> {
         const result = await api.accounts();
         accounts.value = result.accounts;
         for (const id of selectedIDs) {
-          if (
-            !accounts.value.some(
-              account => account.id === id && account.enabled
-            )
-          )
-            selectedIDs.delete(id);
+          if (!accountNames.value.has(id)) selectedIDs.delete(id);
         }
         loaded.value = true;
       } catch (error) {
@@ -467,6 +461,7 @@ async function mutateAccount(
     const saved = await action();
     if (saved) rememberAccount(saved);
     if (operation === "delete") {
+      selectedIDs.delete(account.id);
       accounts.value = accounts.value.filter(item => item.id !== account.id);
       if (detail.value?.id === account.id) drawerOpen.value = false;
     }
@@ -864,14 +859,17 @@ function downloadHref(link?: string) {
         @click="showImport"
         >批量导入</el-button
       >
+      <AccountExport
+        :accounts="accounts"
+        :filtered="filteredAccounts"
+        :selected="selectedAccounts"
+        :disabled="loading || !!loadError || importing || editorSaving"
+      />
       <el-button
         type="primary"
         plain
         data-testid="accounts-batch-login-open"
-        :disabled="
-          batchBlocked ||
-          (!selectedAccounts.length && !missingCandidates.length)
-        "
+        :disabled="batchBlocked || !batchCandidates.length"
         @click="showBatch()"
         >批量登录</el-button
       >
@@ -1086,15 +1084,10 @@ function downloadHref(link?: string) {
       </div>
       <div class="inline-items batch-toolbar">
         <el-button
-          :disabled="batchBlocked || !selectedAccounts.length"
+          :disabled="batchBlocked || !selectedLoginAccounts.length"
           data-testid="accounts-login-selected"
-          @click="
-            showBatch(
-              selectedAccounts.map(account => account.id),
-              false
-            )
-          "
-          >登录所选（{{ selectedAccounts.length }}）</el-button
+          @click="showBatch()"
+          >登录所选（{{ selectedLoginAccounts.length }}）</el-button
         >
         <el-button
           :disabled="batchBlocked || !missingCandidates.length"
@@ -1104,12 +1097,12 @@ function downloadHref(link?: string) {
         >
         <el-button
           text
-          :disabled="!loginCandidates.length || batchSubmitting"
+          :disabled="!filteredAccounts.length || batchSubmitting"
           @click="selectFiltered"
           >选择全部筛选结果</el-button
         >
         <el-button v-if="selectedIDs.size" text @click="selectedIDs.clear()"
-          >清空选择</el-button
+          >清空选择（{{ numberText(selectedIDs.size) }}）</el-button
         >
       </div>
       <PureTableBar
@@ -1130,14 +1123,14 @@ function downloadHref(link?: string) {
             <template #selectionHeader>
               <el-checkbox
                 :model-value="
-                  pageCandidates.length > 0 &&
-                  pageSelectedCount === pageCandidates.length
+                  pageAccounts.length > 0 &&
+                  pageSelectedCount === pageAccounts.length
                 "
                 :indeterminate="
                   pageSelectedCount > 0 &&
-                  pageSelectedCount < pageCandidates.length
+                  pageSelectedCount < pageAccounts.length
                 "
-                :disabled="!pageCandidates.length || batchSubmitting"
+                :disabled="!pageAccounts.length || batchSubmitting"
                 aria-label="选择当前页"
                 @change="value => selectPage(Boolean(value))"
               />
@@ -1145,7 +1138,7 @@ function downloadHref(link?: string) {
             <template #selection="{ row }">
               <el-checkbox
                 :model-value="selectedIDs.has(row.id)"
-                :disabled="!canBatchLogin(row) || batchSubmitting"
+                :disabled="batchSubmitting"
                 :aria-label="`选择 ${row.email}`"
                 @change="
                   value =>
